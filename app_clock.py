@@ -1,0 +1,479 @@
+"""
+屏幕时间水印 - Screen Clock Watermark
+像 Windows 未激活水印一样常驻屏幕角落的时钟。
+
+特性:
+  - 无边框 / 永远置顶 / 鼠标穿透 / 不进任务栏 / 不抢焦点
+  - 崩溃自愈: 内部异常只记日志不退出，外层守护进程负责重启
+  - 配置集中在 config.json
+"""
+import os
+import sys
+import time
+import ctypes
+import traceback
+import datetime
+
+from app_config import (APP_DIR, CONFIG_PATH, LOG_PATH, DEFAULT_CONFIG,
+                        log, load_config, save_config)
+import i18n
+
+
+def _token_uiaccess():
+    """查自己有没有 UIAccess 权限。有的话窗口天然就在更高合成层。
+
+    注意别用 GetCurrentProcess()——它返回伪句柄，ctypes 默认按 32 位处理，
+    在 64 位下会被截断，导致 OpenProcessToken 直接失败（这个坑踩过一次）。"""
+    try:
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        k.OpenProcess.restype = wintypes.HANDLE
+        h = k.OpenProcess(0x1000, False, k.GetCurrentProcessId())  # QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        try:
+            tok = wintypes.HANDLE()
+            if not adv.OpenProcessToken(h, 0x0008, ctypes.byref(tok)):
+                return False
+            try:
+                val = wintypes.DWORD(0)
+                sz = wintypes.DWORD(0)
+                ok = adv.GetTokenInformation(tok, 26, ctypes.byref(val),
+                                             ctypes.sizeof(val), ctypes.byref(sz))
+                return bool(ok and val.value)
+            finally:
+                k.CloseHandle(tok)
+        finally:
+            k.CloseHandle(h)
+    except Exception as e:
+        log("检查 UIAccess 出错: %r" % (e,))
+        return False
+
+
+def acquire_single_instance():
+    """命名互斥体：保证只有一个时钟在跑，不会叠出一堆。
+    纯 ctypes 实现——打包时把 pywin32 排除了，win32event 根本 import 不到，
+    老代码在 except 里 return True 放行，导致每个新进程都能画，越叠越多。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.restype = wintypes.HANDLE
+        k32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL,
+                                     wintypes.LPCWSTR]
+        h = k32.CreateMutexW(None, False, "ScreenClockWatermark_Single")
+        if not h:
+            log("创建单实例互斥体失败，本次退出")
+            return None
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            k32.CloseHandle(h)
+            log("已有实例在运行，本次退出")
+            return None
+        return h  # 句柄留住，进程退出才释放
+    except Exception as e:
+        log("单实例检测异常: %r，本次退出" % (e,))
+        return None
+
+
+def run():
+    log("===== 时钟进程启动 pid=%d =====" % os.getpid())
+    log("配置文件: %s" % CONFIG_PATH)
+    cfg = load_config()
+
+    lock = acquire_single_instance()
+    if lock is None:
+        log("已有实例在运行，本次退出")
+        return
+
+    from PySide6.QtCore import Qt, QTimer, QRectF
+    from PySide6.QtGui import (QPainter, QColor, QFont, QFontMetrics,
+                               QFontDatabase, QGuiApplication, QPen)
+    from PySide6.QtWidgets import QApplication, QWidget
+    import win32_compat as win32gui   # 纯 ctypes，不依赖 mfc140u
+
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+
+    def excepthook(exc_type, exc_value, exc_tb):
+        log("未捕获异常: " + "".join(traceback.format_exception(exc_type, exc_value, exc_tb)))
+    sys.excepthook = excepthook
+
+    def pick_font(families):
+        available = set(QFontDatabase.families())
+        for fam in families:
+            if fam in available:
+                return fam
+        return families[-1]
+
+    class Clock(QWidget):
+        def __init__(self, conf):
+            super().__init__(None)
+            self.cfg = conf
+            self.last_sec = None
+            self._last_geo = None
+            self._bg_luma = None
+            self._theme = "dark" if not conf.get("auto_contrast") else None
+
+            self.setWindowFlags(
+                Qt.FramelessWindowHint
+                | Qt.WindowStaysOnTopHint
+                | Qt.Tool
+                | Qt.WindowTransparentForInput
+                | Qt.WindowDoesNotAcceptFocus
+                | Qt.NoDropShadowWindowHint
+            )
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
+            self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+            self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            self.setWindowOpacity(max(0.2, min(1.0, float(self.cfg["opacity"]))))
+
+            self._build_fonts()
+            self._resize_to_content()
+            self._place()
+            self.show()
+            # 注意: 不要手改 GWL_EXSTYLE / 反复 SetWindowPos。
+            # Qt 的窗口 flags 已经把 LAYERED / TRANSPARENT / TOOLWINDOW / NOACTIVATE 都设好了，
+            # 再插手会把半透明图层搞坏，窗口会变成"存在但画不出来"。
+
+            self.tick = QTimer(self)
+            self.tick.setInterval(200)
+            self.tick.timeout.connect(self._safe_tick)
+            self.tick.start()
+
+            self.guard = QTimer(self)
+            self.guard.setInterval(2000)
+            self.guard.timeout.connect(self._safe_guard)
+            self.guard.start()
+
+            QTimer.singleShot(350, self._sample_background)
+            QTimer.singleShot(700, self._apply_band)
+
+        def _apply_band(self):
+            """UIAccess 生效时，窗口本身就在更高的合成层（ZBID_UIACCESS），
+            普通置顶窗口压不住它。这里只确认权限状态并记一行清楚的日志。"""
+            if getattr(self, "_band_done", False):
+                return
+            self._band_done = True
+            try:
+                ui = _token_uiaccess()
+                if ui:
+                    log("UIAccess 已获得：窗口在高层，能压住全屏和置顶窗口")
+                    # 个别系统要显式落位；失败也不影响，默认就在这层
+                    try:
+                        from ctypes import wintypes
+                        user32 = ctypes.WinDLL("user32")
+                        user32.SetWindowBand.restype = wintypes.BOOL
+                        user32.SetWindowBand(wintypes.HWND(int(self.winId())), None, 2)
+                    except Exception:
+                        pass
+                else:
+                    log("UIAccess 未获得：按普通置顶运行（压不住置顶的全屏窗口）")
+            except Exception as e:
+                log("检查 UIAccess 失败: %r" % (e,))
+
+            # 盯着 config.json，改完自动生效，不用重启
+            self._cfg_mtime = self._mtime()
+            self.watch = QTimer(self)
+            self.watch.setInterval(600)
+            self.watch.timeout.connect(self._watch_config)
+            self.watch.start()
+
+            self._reload_timer = QTimer(self)
+            self._reload_timer.setSingleShot(True)
+            self._reload_timer.setInterval(220)
+            self._reload_timer.timeout.connect(self._reload)
+
+        # ---------------------------------------------------------- 热重载
+        def _mtime(self):
+            try:
+                return os.path.getmtime(CONFIG_PATH)
+            except Exception:
+                return 0
+
+        def _watch_config(self):
+            try:
+                mt = self._mtime()
+                if mt and mt != self._cfg_mtime:
+                    self._cfg_mtime = mt
+                    # 拖动滑块会连续写很多次，这里等它停下来再重载一次
+                    self._reload_timer.start()
+            except Exception as e:
+                log("监听配置失败: %r" % (e,))
+
+        def _reload(self):
+            try:
+                new = load_config()
+                self.cfg = new
+                self._build_fonts()
+                self._resize_to_content()
+                self._place()
+                op = max(0.2, min(1.0, float(new["opacity"])))
+                if abs(op - self.windowOpacity()) > 0.01:
+                    self.setWindowOpacity(op)
+                self._bg_luma = None
+                self._theme = None if new.get("auto_contrast") else "dark"
+                self.update()
+                self._sample_background()
+            except Exception as e:
+                log("配置重载失败: %r" % (e,))
+
+        def _build_fonts(self):
+            fam = pick_font(["Bahnschrift", "DIN Alternate", "Segoe UI Variable Display",
+                             "Segoe UI", "Microsoft YaHei UI"])
+            self.f_time = QFont(fam, 1)
+            self.f_time.setPixelSize(int(self.cfg["time_size"]))
+            self.f_time.setWeight(QFont.DemiBold)
+            self.f_time.setStyleStrategy(QFont.PreferAntialias)
+
+            lang = self.cfg.get("language") or i18n.detect_lang()
+            if lang == "ja":
+                fam2 = pick_font(["Yu Gothic UI", "Meiryo", "Microsoft YaHei UI"])
+            elif lang == "en":
+                fam2 = pick_font(["Segoe UI", "Bahnschrift", "Microsoft YaHei UI"])
+            else:
+                fam2 = pick_font(["Microsoft YaHei UI", "Segoe UI", "Bahnschrift"])
+            self.f_date = QFont(fam2, 1)
+            self.f_date.setPixelSize(int(self.cfg["date_size"]))
+            self.f_date.setWeight(QFont.Normal)
+
+        def _texts(self, now):
+            if self.cfg["hour12"]:
+                t = now.strftime("%I:%M:%S" if self.cfg["show_seconds"] else "%I:%M").lstrip("0")
+                ap = "AM" if now.hour < 12 else "PM"
+                tm = "%s %s" % (t, ap)
+            else:
+                tm = now.strftime("%H:%M:%S" if self.cfg["show_seconds"] else "%H:%M")
+            lang = self.cfg.get("language") or i18n.detect_lang()
+            week = i18n.t("week_%d" % now.weekday(), lang)
+            mon = i18n.t("month_%d" % now.month, lang)
+            if lang == "en":
+                dt = "%s %d %s" % (mon, now.day, week)
+            elif lang == "ja":
+                dt = "%s%d日 (%s)" % (mon, now.day, week)
+            else:
+                dt = "%s%d日 %s" % (mon, now.day, week)
+            return tm, dt
+
+        def _resize_to_content(self):
+            fm_t = QFontMetrics(self.f_time)
+            fm_d = QFontMetrics(self.f_date)
+            dt = self._texts(datetime.datetime.now())[1]
+            self.w_time = fm_t.horizontalAdvance("00:00:00" if self.cfg["show_seconds"] else "00:00")
+            w_date = fm_d.horizontalAdvance(dt)
+            has_date = bool(self.cfg["show_date"])
+            self.txt_w = max(self.w_time, w_date if has_date else 0)
+            self.h_time = fm_t.height()
+            self.h_date = fm_d.height() if has_date else 0
+            self.gap = 1 if has_date else 0
+
+            pad_x = int(self.cfg["pad_x"])
+            pad_y = int(self.cfg["pad_y"])
+            w = self.txt_w + pad_x * 2
+            h = self.h_time + self.h_date + self.gap + pad_y * 2
+            self.setFixedSize(int(w), int(h))
+
+        def _place(self):
+            screen = QGuiApplication.primaryScreen()
+            if screen is None:
+                return
+            geo = screen.availableGeometry()
+            pos = self.cfg["position"]
+            mx, my = int(self.cfg["margin_x"]), int(self.cfg["margin_y"])
+            w, h = self.width(), self.height()
+            if pos == "custom" and self.cfg["custom_x"] is not None:
+                x, y = int(self.cfg["custom_x"]), int(self.cfg["custom_y"])
+            elif pos == "bottom-left":
+                x, y = geo.left() + mx, geo.bottom() - h - my
+            elif pos == "top-right":
+                x, y = geo.right() - w - mx, geo.top() + my
+            elif pos == "top-left":
+                x, y = geo.left() + mx, geo.top() + my
+            else:
+                x, y = geo.right() - w - mx, geo.bottom() - h - my
+            self.move(int(x), int(y))
+
+        # ---------------------------------------------------------- 背景感知
+        def _grab_luma(self, x, y, w, h):
+            """抓一小块屏幕算平均亮度。只用在窗口外面的邻近区域。
+
+            pywin32 的 win32ui 会硬依赖 mfc140u.dll（目标机器未必有），
+            换成 win32_compat 的纯 ctypes GDI 实现，零外部依赖。
+            """
+            try:
+                return win32gui.grab_luma(x, y, w, h)
+            except Exception:
+                return None
+
+        def _sample_background(self):
+            """只看窗口外面的一圈，避开自己。亮的区域用深字，暗的用白字。"""
+            if not self.cfg.get("auto_contrast"):
+                return
+            try:
+                x, y = self.x(), self.y()
+                w, h = self.width(), self.height()
+                pts = [
+                    (max(0, min(x + w // 2 - 12, x + w - 12)), max(0, y - 12), 24, 8),
+                    (max(0, x - 12), max(0, y + h // 2 - 10), 8, 20),
+                    (max(0, x + w // 2 - 12), min(y + h + 4, 2000), 24, 8),
+                ]
+                vals = []
+                for px, py, pw, ph in pts:
+                    v = self._grab_luma(px, py, pw, ph)
+                    if v is not None:
+                        vals.append(v)
+                if not vals:
+                    return
+                vals.sort()
+                luma = vals[len(vals) // 2]
+                # 两层滞后：小波动直接忽略，跨过明确门槛才换配色，避免来回闪
+                if self._bg_luma is not None and abs(luma - self._bg_luma) < 18:
+                    self._bg_luma = luma
+                    return
+                self._bg_luma = luma
+                if self._theme == "light":
+                    if luma < 118:
+                        self._theme = "dark"
+                        self.update()
+                elif self._theme == "dark":
+                    if luma > 148:
+                        self._theme = "light"
+                        self.update()
+                else:
+                    self._theme = "light" if luma >= 132 else "dark"
+                    self.update()
+            except Exception as e:
+                log("背景采样失败: %r" % (e,))
+
+        def _draw(self, p, rect, text, font, color):
+            """底板越淡，文字就越需要轮廓撑着——描边比投影更抗背景干扰。"""
+            from PySide6.QtGui import QPainterPath
+            fm = QFontMetrics(font)
+            tw = fm.horizontalAdvance(text)
+            x = rect.right() - tw
+            y = rect.top() + (rect.height() - fm.height()) / 2.0 + fm.ascent()
+
+            path = QPainterPath()
+            path.addText(x, y, font, text)
+
+            sa = int(self.cfg["shadow_alpha"])
+            ow = float(self.cfg.get("outline_width", 0) or 0)
+            if self.cfg["style"] == "watermark" and ow <= 0:
+                ow = 1.8
+
+            if sa > 0 and ow > 0:
+                # 由外到内三层描边，越靠外越淡，形成一圈渐隐的暗边。
+                # 深底用黑边托白字，浅底用白边托深字。
+                if self._theme == "light":
+                    oc = QColor(255, 255, 255, max(1, int(sa * 0.55)))
+                    oc2 = QColor(255, 255, 255, max(1, int(sa * 0.30)))
+                    oc3 = QColor(255, 255, 255, max(1, int(sa * 0.14)))
+                else:
+                    oc = QColor(0, 0, 0, max(1, sa))
+                    oc2 = QColor(0, 0, 0, max(1, int(sa * 0.42)))
+                    oc3 = QColor(0, 0, 0, max(1, int(sa * 0.20)))
+                p.setBrush(Qt.NoBrush)
+                for pen, mult in ((oc3, 3.0), (oc2, 2.0), (oc, 1.1)):
+                    p.setPen(QPen(pen, ow * mult))
+                    p.drawPath(path)
+            elif sa > 0:
+                shadow = QPainterPath(path)
+                shadow.translate(0, 1)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(0, 0, 0, sa))
+                p.drawPath(shadow)
+
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(color))
+            p.drawPath(path)
+
+        def paintEvent(self, ev):
+            try:
+                p = QPainter(self)
+                p.setRenderHint(QPainter.Antialiasing, True)
+                p.setRenderHint(QPainter.TextAntialiasing, True)
+
+                now = datetime.datetime.now()
+                tm, dt = self._texts(now)
+                pad_x = int(self.cfg["pad_x"])
+                pad_y = int(self.cfg["pad_y"])
+                radius = float(self.cfg["corner_radius"])
+
+                bg_alpha = 0 if self.cfg["style"] == "watermark" else int(self.cfg["bg_alpha"])
+                if bg_alpha > 0:
+                    bg = QColor(self.cfg["bg"])
+                    bg.setAlpha(bg_alpha)
+                    p.setPen(QPen(QColor(255, 255, 255, 18), 1))
+                    p.setBrush(bg)
+                    p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1),
+                                      radius, radius)
+
+                left = pad_x
+                top = pad_y
+                if self._theme == "light":
+                    fg_c, sub_c = self.cfg["fg_light"], self.cfg["sub_fg_light"]
+                else:
+                    fg_c, sub_c = self.cfg["fg"], self.cfg["sub_fg"]
+
+                self._draw(p, QRectF(left, top, self.txt_w, self.h_time),
+                           tm, self.f_time, fg_c)
+
+                if self.cfg["show_date"]:
+                    self._draw(p, QRectF(left, top + self.h_time + self.gap,
+                                         self.txt_w, self.h_date),
+                               dt, self.f_date, sub_c)
+
+                p.end()
+            except Exception as e:
+                log("绘制失败: %r" % (e,))
+
+        def _safe_tick(self):
+            try:
+                now = datetime.datetime.now()
+                sec = now.second if self.cfg["show_seconds"] else now.minute
+                if sec != self.last_sec:
+                    self.last_sec = sec
+                    self.update()
+            except Exception as e:
+                log("刷新失败: %r" % (e,))
+
+        def _safe_guard(self):
+            """防被藏起来（比如按了显示桌面）、防换分辨率后错位。"""
+            try:
+                hwnd = int(self.winId())
+                if not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
+                    self.show()
+                # 注: 试过 raise_ / SetWindowPos 定期重提，对"自己也是置顶"的全屏窗口无效——
+                # 两个 topmost 窗口之间，后插入的就在上面，重设 topmost 不改变同组顺序。
+                screen = QGuiApplication.primaryScreen()
+                if screen is not None:
+                    geo = screen.availableGeometry()
+                    key = (geo.width(), geo.height(), geo.x(), geo.y())
+                    if self._last_geo != key:
+                        self._last_geo = key
+                        self._place()
+                self._sample_background()
+                # 反过来盯着守护：它要是自己挂了，这边给拉起来
+                try:
+                    from app_guard import ensure_guard
+                    ensure_guard()
+                except Exception:
+                    pass
+            except Exception as e:
+                log("守护检查失败: %r" % (e,))
+
+    clock = Clock(cfg)
+    clock.show()
+
+    def _selfcheck():
+        try:
+            hwnd = int(clock.winId())
+            log("自检 hwnd=%s visible=%s rect=%s size=%s" % (
+                hwnd, win32gui.IsWindowVisible(hwnd),
+                win32gui.GetWindowRect(hwnd), clock.size()))
+        except Exception as e:
+            log("自检失败: %r" % (e,))
+
+    QTimer.singleShot(1200, _selfcheck)
+    log("时钟已启动")
+    sys.exit(app.exec())

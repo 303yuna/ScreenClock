@@ -1,0 +1,30 @@
+# 构建产物
+build/
+dist/
+__pycache__/
+*.pyc
+
+# 调试用旧 spec（实际打包用 ScreenClockShare.spec）
+_deep.spec
+
+# 本机运行数据
+config.json
+clock.log
+bundle.zip
+
+# 证书私钥，绝不提交
+*.cer
+*.pfx
+*.p12
+*.key
+
+# 开发过程截图（README 只引用 装好之后.png）
+安装界面.png
+全屏_普通.png
+开机自启后.png
+开机自启验证.png
+桌面图标.png
+桌面图标放大.png
+装好后_uiaccess.png
+设置面板.png
+设置面板_新版.png

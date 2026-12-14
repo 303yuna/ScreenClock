@@ -106,6 +106,11 @@ STRINGS = {
     "chk_12h": {
         "zh": "12 小时制", "ja": "12 時間表示", "en": "12-hour clock",
     },
+    "chk_hidden": {
+        "zh": "暂时隐藏（进程还在，取消勾选就回来）",
+        "ja": "一時的に隠す（プロセスは残り、解除で戻る）",
+        "en": "Hide for now (keeps running, uncheck to restore)",
+    },
     "grp_color": {
         "zh": "配色", "ja": "配色", "en": "Colors",
     },

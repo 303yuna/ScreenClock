@@ -131,7 +131,11 @@ def run():
             self._build_fonts()
             self._resize_to_content()
             self._place()
-            self.show()
+            # 上次选择「暂时隐藏」的话，起来也保持藏住
+            if conf.get("hidden"):
+                self.hide()
+            else:
+                self.show()
             # 注意: 不要手改 GWL_EXSTYLE / 反复 SetWindowPos。
             # Qt 的窗口 flags 已经把 LAYERED / TRANSPARENT / TOOLWINDOW / NOACTIVATE 都设好了，
             # 再插手会把半透明图层搞坏，窗口会变成"存在但画不出来"。
@@ -213,6 +217,11 @@ def run():
                     self.setWindowOpacity(op)
                 self._bg_luma = None
                 self._theme = None if new.get("auto_contrast") else "dark"
+                # 暂时隐藏：勾上就藏起来，进程和守护都不受影响
+                if new.get("hidden"):
+                    self.hide()
+                else:
+                    self.show()
                 self.update()
                 self._sample_background()
             except Exception as e:
@@ -441,6 +450,9 @@ def run():
             """防被藏起来（比如按了显示桌面）、防换分辨率后错位。"""
             try:
                 hwnd = int(self.winId())
+                # 用户主动「暂时隐藏」时不去把窗口拽回来
+                if self.cfg.get("hidden"):
+                    return
                 if not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
                     self.show()
                 # 注: 试过 raise_ / SetWindowPos 定期重提，对"自己也是置顶"的全屏窗口无效——

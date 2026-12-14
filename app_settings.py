@@ -145,13 +145,15 @@ class Settings(QWidget):
         self.ck_sec = self._ck("chk_seconds")
         self.ck_date = self._ck("chk_date")
         self.ck_12 = self._ck("chk_12h")
+        self.ck_hidden = self._ck("chk_hidden")
         row = QHBoxLayout()
         row.addWidget(self.ck_sec)
         row.addWidget(self.ck_date)
         row.addWidget(self.ck_12)
         row.addStretch(1)
         f2.addRow("", row)
-        for w in (self.ck_sec, self.ck_date, self.ck_12):
+        f2.addRow("", self.ck_hidden)
+        for w in (self.ck_sec, self.ck_date, self.ck_12, self.ck_hidden):
             w.stateChanged.connect(self._changed)
         v.addWidget(g2)
 
@@ -276,6 +278,7 @@ class Settings(QWidget):
         self.ck_sec.setChecked(bool(c["show_seconds"]))
         self.ck_date.setChecked(bool(c["show_date"]))
         self.ck_12.setChecked(bool(c["hour12"]))
+        self.ck_hidden.setChecked(bool(c.get("hidden", False)))
         self.ck_auto.setChecked(bool(c.get("auto_contrast", True)))
         self.sl_op.setValue(int(round(float(c["opacity"]) * 100)))
         self.sl_bg.setValue(int(c["bg_alpha"]))
@@ -296,6 +299,7 @@ class Settings(QWidget):
         c["show_seconds"] = self.ck_sec.isChecked()
         c["show_date"] = self.ck_date.isChecked()
         c["hour12"] = self.ck_12.isChecked()
+        c["hidden"] = self.ck_hidden.isChecked()
         c["auto_contrast"] = self.ck_auto.isChecked()
         c["opacity"] = self.sl_op.value() / 100.0
         c["bg_alpha"] = self.sl_bg.value()

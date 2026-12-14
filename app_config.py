@@ -54,6 +54,7 @@ DEFAULT_CONFIG = {
     "show_seconds": True,
     "show_date": True,
     "hour12": False,
+    "hidden": False,              # 暂时隐藏：进程还在、守护不拉起，只是不显示
     "bg": "#0E1116",              # 底板颜色
     "bg_alpha": 0,                # 底板透明度 0 ~ 255（0 = 完全透明）
     "fg": "#FFFFFF",              # 深色背景下的时间颜色

@@ -334,22 +334,23 @@ def run():
                 if not vals:
                     return
                 vals.sort()
-                luma = vals[len(vals) // 2]
+                luma = vals[len(vals) // 2]   # 0~100，CIELAB L*（人眼感知亮度）
                 # 两层滞后：小波动直接忽略，跨过明确门槛才换配色，避免来回闪
-                if self._bg_luma is not None and abs(luma - self._bg_luma) < 18:
+                # 阈值按旧 sRGB 编码值 118/132/148/滞后18 换算到 L* 尺度（×100/255 ≈ 相等分界）
+                if self._bg_luma is not None and abs(luma - self._bg_luma) < 7:
                     self._bg_luma = luma
                     return
                 self._bg_luma = luma
                 if self._theme == "light":
-                    if luma < 118:
+                    if luma < 50:
                         self._theme = "dark"
                         self.update()
                 elif self._theme == "dark":
-                    if luma > 148:
+                    if luma > 61:
                         self._theme = "light"
                         self.update()
                 else:
-                    self._theme = "light" if luma >= 132 else "dark"
+                    self._theme = "light" if luma >= 55 else "dark"
                     self.update()
             except Exception as e:
                 log("背景采样失败: %r" % (e,))

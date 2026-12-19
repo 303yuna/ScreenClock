@@ -101,11 +101,31 @@ def GetWindowRect(hwnd):
     return (0, 0, 0, 0)
 
 
-def grab_luma(x, y, w, h, step=5):
-    """抓屏幕一块算平均亮度。返回 0-255，失败返回 None。
+def _srgb_to_linear(c):
+    x = c / 255.0
+    return x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
 
-    win32ui 版本每 4*5 字节采一个点（BGRA 里每 5 像素取 1），
-    这里同样按 32bpp DIB 取样，行为一致，但不碰 mfc140u.dll。
+
+_SRGB_TO_LINEAR = tuple(_srgb_to_linear(i) for i in range(256))
+
+
+def linear_to_L(y):
+    """线性光亮度 0~1 → CIELAB L*（0~100），感知上均匀的黑→白曲线。"""
+    if y <= 0.008856:
+        L = 903.3 * y
+    else:
+        L = 116.0 * (y ** (1.0 / 3.0)) - 16.0
+    return max(0.0, min(100.0, L))
+
+
+def grab_luma(x, y, w, h, step=5):
+    """抓屏幕一块算「人眼感知的平均亮度」，返回 0~100（CIELAB L*），失败返回 None。
+
+    屏幕像素是 sRGB 编码值（gamma 编码），直接加权平均算出来是数字信号的
+    线性平均——半黑半白会被算成 128 中灰，但人眼看到的其实是接近 188 的亮灰。
+    所以这里按 sRGB EOTF 解锁到线性光、按 Rec.709 权重线性平均、再转成
+    CIELAB L*（0~100），得到符合人眼感知的黑→白曲线。
+    取样方式不变（32bpp DIB 每 5 像素取 1），不碰 mfc140u.dll。
     """
     hdesk = user32.GetDesktopWindow()
     hdc = user32.GetWindowDC(hdesk)
@@ -138,13 +158,14 @@ def grab_luma(x, y, w, h, step=5):
         if got <= 0:
             return None
 
-        total = 0
+        total = 0.0
         n = 0
+        lut = _SRGB_TO_LINEAR
         for i in range(0, size - 2, 4 * step):
             b, g, r = buf[i], buf[i + 1], buf[i + 2]
-            total += (r * 299 + g * 587 + b * 114) // 1000
+            total += 0.2126 * lut[r] + 0.7152 * lut[g] + 0.0722 * lut[b]
             n += 1
-        return total / max(n, 1)
+        return linear_to_L(total / max(n, 1))
     finally:
         if old is not None and memdc:
             gdi32.SelectObject(memdc, old)

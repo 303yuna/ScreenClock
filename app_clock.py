@@ -19,6 +19,20 @@ from app_config import (APP_DIR, CONFIG_PATH, LOG_PATH, DEFAULT_CONFIG,
 import i18n
 
 
+def format_date(now, lang, edge_right):
+    """日期文案。中文按对齐方向排：对齐边是「里」，月份贴里、星期在外。
+    贴右（右对齐）→ 周四 12月24日；贴左（左对齐）→ 12月24日 周四。"""
+    week = i18n.t("week_%d" % now.weekday(), lang)
+    mon = i18n.t("month_%d" % now.month, lang)
+    if lang == "en":
+        return "%s %d %s" % (mon, now.day, week)
+    if lang == "ja":
+        return "%s%d日 (%s)" % (mon, now.day, week)
+    if edge_right:
+        return "%s %s%d日" % (week, mon, now.day)
+    return "%s%d日 %s" % (mon, now.day, week)
+
+
 def _token_uiaccess():
     """查自己有没有 UIAccess 权限。有的话窗口天然就在更高合成层。
 
@@ -246,6 +260,25 @@ def run():
             self.f_date.setPixelSize(int(self.cfg["date_size"]))
             self.f_date.setWeight(QFont.Normal)
 
+        def _edge_right(self):
+            """时钟靠屏幕哪边，文字就朝哪边对齐。靠右返回 True。"""
+            pos = self.cfg.get("position", "bottom-right")
+            if pos in ("top-right", "bottom-right"):
+                return True
+            if pos in ("top-left", "bottom-left"):
+                return False
+            # 自定义位置：看窗口落在屏幕哪半边
+            try:
+                screen = QGuiApplication.primaryScreen()
+                if screen is not None:
+                    cx = self.cfg.get("custom_x")
+                    if cx is None:
+                        cx = screen.availableGeometry().right()
+                    return float(cx) >= screen.availableGeometry().center().x()
+            except Exception:
+                pass
+            return True
+
         def _texts(self, now):
             if self.cfg["hour12"]:
                 t = now.strftime("%I:%M:%S" if self.cfg["show_seconds"] else "%I:%M").lstrip("0")
@@ -254,15 +287,7 @@ def run():
             else:
                 tm = now.strftime("%H:%M:%S" if self.cfg["show_seconds"] else "%H:%M")
             lang = self.cfg.get("language") or i18n.detect_lang()
-            week = i18n.t("week_%d" % now.weekday(), lang)
-            mon = i18n.t("month_%d" % now.month, lang)
-            if lang == "en":
-                dt = "%s %d %s" % (mon, now.day, week)
-            elif lang == "ja":
-                dt = "%s%d日 (%s)" % (mon, now.day, week)
-            else:
-                dt = "%s %s%d日" % (week, mon, now.day)
-            return tm, dt
+            return tm, format_date(now, lang, self._edge_right())
 
         def _resize_to_content(self):
             fm_t = QFontMetrics(self.f_time)
@@ -355,13 +380,11 @@ def run():
             except Exception as e:
                 log("背景采样失败: %r" % (e,))
 
-        def _align_left(self):
-            """不管时钟贴屏幕哪边，文字永远左对齐。"""
-            return True
-
-        def _line_x(self, text_w, left):
-            """左对齐：整行钉在左内边距。"""
+        def _line_x(self, text_w):
+            """朝时钟靠的那一边对齐：贴右贴右内边距，贴左贴左内边距。"""
             pad = int(self.cfg.get("pad_x", 20))
+            if self._edge_right():
+                return float(self.width() - pad - text_w)
             return float(pad)
 
         def _draw(self, p, top, height, text, font, color):
@@ -369,7 +392,7 @@ def run():
             from PySide6.QtGui import QPainterPath
             fm = QFontMetrics(font)
             tw = fm.horizontalAdvance(text)
-            x = self._line_x(tw, True)
+            x = self._line_x(tw)
             y = top + (height - fm.height()) / 2.0 + fm.ascent()
 
             path = QPainterPath()
@@ -482,7 +505,8 @@ def run():
                 log("守护检查失败: %r" % (e,))
 
     clock = Clock(cfg)
-    clock.show()
+    if not cfg.get("hidden"):
+        clock.show()
 
     def _selfcheck():
         try:

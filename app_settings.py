@@ -1,7 +1,8 @@
 """
 ScreenClock 设置面板（Win11 Fluent 风格）
 
-窗口大小固定不可拖动缩放；按屏幕 DPI 渲染（2K / 4K 下自动跟随系统缩放），
+窗口大小固定不可拖动缩放；界面缩放跟随目标屏幕：1080P 为 1.0，2K/4K 按逻辑宽度
+同比放大（与时钟同一套 screen_scale），窗口尺寸、字号、间距、图标一并缩放；
 打开时落在鼠标所在那块屏幕的中央，多屏也不会跑到别的显示器上。
 
 拖动即时生效，直接改写 config.json，时钟会自己重新加载。
@@ -156,6 +157,37 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
 """
 
 
+# 设置面板的界面缩放：1080P@100% = 1.0，2K/4K 按逻辑宽度放大（与时钟同一套 screen_scale）
+_UI_SCALE = 1.0
+
+
+def _s(v):
+    """按当前界面缩放取整像素值。"""
+    return max(1, int(round(float(v) * _UI_SCALE)))
+
+
+def _scale_qss(qss, sc):
+    """把样式表里所有 Npx 按缩放系数重算，0 保持 0。"""
+    import re
+
+    def _rep(m):
+        raw = float(m.group(1))
+        if abs(raw) < 1e-6:
+            return "0px"
+        return "%dpx" % max(1, int(round(abs(raw) * sc))) if raw > 0 else "-%dpx" % max(1, int(round(abs(raw) * sc)))
+
+    return re.sub(r"(-?\d+(?:\.\d+)?)px", _rep, qss)
+
+
+def _ui_scale_for_cursor():
+    """按鼠标所在屏幕算面板缩放；拿不到屏幕就 1.0。"""
+    try:
+        scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        return screen_scale(scr) if scr is not None else 1.0
+    except Exception:
+        return 1.0
+
+
 class WinComboBox(QComboBox):
     """Win11 下拉框：自绘右侧小箭头，弹出列表是圆角白卡片 + 圆角悬停项。"""
 
@@ -178,12 +210,14 @@ class WinComboBox(QComboBox):
         try:
             win.setFrameShape(QFrame.NoFrame)
             win.setLineWidth(0)
-            win.setStyleSheet("QComboBoxPrivateContainer { border: none; background: transparent; }")
+            win.setStyleSheet(_scale_qss(
+                "QComboBoxPrivateContainer { border: none; background: transparent; }",
+                _UI_SCALE))
             v = self.view()
             v.setAttribute(Qt.WA_StyledBackground, True)
-            v.setStyleSheet(
+            v.setStyleSheet(_scale_qss(
                 "QListView { background: #FFFFFF; border: 1px solid #E1E1E1;"
-                " border-radius: 8px; padding: 4px; outline: 0; }")
+                " border-radius: 8px; padding: 4px; outline: 0; }", _UI_SCALE))
             v.viewport().setAutoFillBackground(False)
         except Exception:
             pass
@@ -193,7 +227,7 @@ class WinComboBox(QComboBox):
         super().showPopup()
         try:
             win = self.view().window()
-            win.setMask(QRegion(win.rect(), QRegion.RoundedRect, 8))
+            win.setMask(QRegion(win.rect(), QRegion.RoundedRect, max(2, _s(8))))
         except Exception:
             pass
 
@@ -201,13 +235,13 @@ class WinComboBox(QComboBox):
         super().paintEvent(e)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        p.setPen(QPen(QColor("#555555"), 1.4))
-        cx = self.width() - 14.0
+        p.setPen(QPen(QColor("#555555"), max(1.0, 1.4 * _UI_SCALE)))
+        cx = self.width() - 14.0 * _UI_SCALE
         cy = self.height() / 2.0
         path = QPainterPath()
-        path.moveTo(cx - 4.0, cy - 2.0)
-        path.lineTo(cx, cy + 2.2)
-        path.lineTo(cx + 4.0, cy - 2.0)
+        path.moveTo(cx - 4.0 * _UI_SCALE, cy - 2.0 * _UI_SCALE)
+        path.lineTo(cx, cy + 2.2 * _UI_SCALE)
+        path.lineTo(cx + 4.0 * _UI_SCALE, cy - 2.0 * _UI_SCALE)
         p.drawPath(path)
         p.end()
 
@@ -221,11 +255,14 @@ class ToggleSwitch(QCheckBox):
         super().__init__(text)
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        # 开关尺寸跟着面板缩放走
+        self.W = _s(40)
+        self.H = _s(22)
 
     def sizeHint(self):
         fm = self.fontMetrics()
-        return QSize(self.W + 10 + fm.horizontalAdvance(self.text()),
-                     max(self.H + 4, fm.height() + 2))
+        return QSize(self.W + _s(10) + fm.horizontalAdvance(self.text()),
+                     max(self.H + _s(4), fm.height() + _s(2)))
 
     def minimumSizeHint(self):
         return self.sizeHint()
@@ -245,19 +282,22 @@ class ToggleSwitch(QCheckBox):
         p.setPen(Qt.NoPen)
         p.setBrush(track)
         p.drawRoundedRect(QRectF(0, y, w, h), h / 2.0, h / 2.0)
-        d = h - 6.0
-        kx = (w - d - 3.0) if on else 3.0
+        pad = max(2.0, 3.0 * _UI_SCALE)
+        d = h - 2.0 * pad
+        kx = (w - d - pad) if on else pad
         p.setBrush(QColor("#FFFFFF"))
-        p.drawEllipse(QRectF(kx, y + 3.0, d, d))
+        p.drawEllipse(QRectF(kx, y + pad, d, d))
         fm = self.fontMetrics()
         ty = (self.height() + fm.ascent() - fm.descent()) / 2.0
         p.setPen(QColor("#1A1A1A") if self.isEnabled() else QColor("#9A9A9A"))
-        p.drawText(int(w + 10), int(ty), self.text())
+        p.drawText(int(w + _s(10)), int(ty), self.text())
         if self.hasFocus():
             p.setPen(QColor("#0067C0"))
             p.setBrush(Qt.NoBrush)
             tw = fm.horizontalAdvance(self.text())
-            p.drawRoundedRect(QRectF(-2, y - 2, w + 12 + tw + 2, h + 4), 8, 8)
+            g = max(2.0, 2.0 * _UI_SCALE)
+            p.drawRoundedRect(QRectF(-g, y - g, w + _s(12) + tw + g, h + 2.0 * g),
+                              max(2, _s(8)), max(2, _s(8)))
         p.end()
 
 
@@ -267,7 +307,7 @@ class ColorButton(QPushButton):
         self._color = color
         self._lang = lang
         self._on_change = on_change
-        self.setFixedSize(88, 28)
+        self.setFixedSize(_s(88), _s(28))
         self.setCursor(Qt.PointingHandCursor)
         self.clicked.connect(self._pick)
         self._repaint()
@@ -276,12 +316,13 @@ class ColorButton(QPushButton):
         c = QColor(self._color)
         lum = (c.red() * 299 + c.green() * 587 + c.blue() * 114) // 1000
         fg = "#111111" if lum > 150 else "#F5F5F5"
-        self.setStyleSheet(
+        raw = (
             "QPushButton{background:%s;color:%s;border:1px solid #D0D0D0;"
             "border-bottom:2px solid #B6B6B6;border-radius:6px;font-size:11px;"
             "font-weight:600;padding:1px 4px;min-height:0px;}"
             "QPushButton:hover{border-color:#9E9E9E;}"
             "QPushButton:pressed{background:%s;}" % (self._color, fg, self._color))
+        self.setStyleSheet(_scale_qss(raw, _UI_SCALE))
         self.setText(self._color.upper())
 
     def _pick(self):
@@ -301,7 +342,7 @@ class TitleBar(QWidget):
         self._win = win
         self._drag = None
         self.setObjectName("titlebar")
-        self.setFixedHeight(40)
+        self.setFixedHeight(_s(40))
         self.setCursor(Qt.ArrowCursor)
 
     def mousePressEvent(self, e):
@@ -330,14 +371,19 @@ class Settings(QWidget):
         self._save_timer.setInterval(120)
         self._save_timer.timeout.connect(self._write)
 
+        global _UI_SCALE
+        _UI_SCALE = _ui_scale_for_cursor()
+        self._sc = _UI_SCALE
+
         self.setObjectName("root")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setStyleSheet(APP_QSS)
+        self.setStyleSheet(_scale_qss(APP_QSS, self._sc))
         self.setWindowTitle(i18n.t("settings_title", self.lang))
         # 无边框 + 自绘标题栏，和面板成一体；大小锁死不能拖拽缩放
+        # 尺寸跟着屏幕分辨率缩放：1080P 是 480x708，2K/4K 按同比例放大
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
-        self.setFixedSize(480, 708)
+        self.setFixedSize(_s(480), _s(708))
         self._build_ui()
         self._load_into_ui()
         self._retranslate()
@@ -377,23 +423,23 @@ class Settings(QWidget):
 
     def _form(self, box):
         f = QFormLayout(box)
-        f.setContentsMargins(14, 12, 14, 10)
-        f.setHorizontalSpacing(14)
-        f.setVerticalSpacing(8)
+        f.setContentsMargins(_s(14), _s(12), _s(14), _s(10))
+        f.setHorizontalSpacing(_s(14))
+        f.setVerticalSpacing(_s(8))
         f.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         f.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
         return f
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setContentsMargins(_s(12), _s(12), _s(12), _s(12))
         outer.setSpacing(0)
 
         shell = QFrame()
         shell.setObjectName("shell")
         shadow = QGraphicsDropShadowEffect(shell)
-        shadow.setBlurRadius(24)
-        shadow.setOffset(0, 4)
+        shadow.setBlurRadius(24.0 * self._sc)
+        shadow.setOffset(0, _s(4))
         shadow.setColor(QColor(0, 0, 0, 60))
         shell.setGraphicsEffect(shadow)
         outer.addWidget(shell)
@@ -405,14 +451,14 @@ class Settings(QWidget):
         # --- 自绘标题栏（和面板同底色，不再有系统白条和默认图标）
         self.titlebar = TitleBar(self)
         tb = QHBoxLayout(self.titlebar)
-        tb.setContentsMargins(18, 0, 8, 0)
-        tb.setSpacing(6)
+        tb.setContentsMargins(_s(18), 0, _s(8), 0)
+        tb.setSpacing(_s(6))
         self.lb_title = self._lb("settings_title", "caption")
         tb.addWidget(self.lb_title)
         tb.addStretch(1)
         self.btn_close = QPushButton("✕")
         self.btn_close.setObjectName("caption_close")
-        self.btn_close.setFixedSize(36, 30)
+        self.btn_close.setFixedSize(_s(36), _s(30))
         self.btn_close.setCursor(Qt.PointingHandCursor)
         self.btn_close.setFlat(True)
         self.btn_close.setFocusPolicy(Qt.NoFocus)
@@ -423,8 +469,8 @@ class Settings(QWidget):
         content = QWidget()
         content.setObjectName("content")
         cl = QVBoxLayout(content)
-        cl.setContentsMargins(18, 0, 18, 14)
-        cl.setSpacing(10)
+        cl.setContentsMargins(_s(18), 0, _s(18), _s(14))
+        cl.setSpacing(_s(10))
         sl.addWidget(content, 1)
 
         sub = self._lb("settings_tip", "subtitle")
@@ -440,8 +486,8 @@ class Settings(QWidget):
         body = QWidget()
         body.setStyleSheet("background: transparent;")
         v = QVBoxLayout(body)
-        v.setContentsMargins(0, 0, 4, 0)
-        v.setSpacing(6)
+        v.setContentsMargins(0, 0, _s(4), 0)
+        v.setSpacing(_s(6))
 
         # --- 语言（放最上面，改完立刻换文字）
         gl = self._gb("grp_language")
@@ -490,12 +536,12 @@ class Settings(QWidget):
         # --- 大小与显示
         g2 = self._gb("grp_size")
         v2 = QVBoxLayout(g2)
-        v2.setContentsMargins(14, 12, 14, 10)
-        v2.setSpacing(8)
+        v2.setContentsMargins(_s(14), _s(12), _s(14), _s(10))
+        v2.setSpacing(_s(8))
         f2 = QFormLayout()
         f2.setContentsMargins(0, 0, 0, 0)
-        f2.setHorizontalSpacing(14)
-        f2.setVerticalSpacing(8)
+        f2.setHorizontalSpacing(_s(14))
+        f2.setVerticalSpacing(_s(8))
         f2.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         f2.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
         v2.addLayout(f2)
@@ -537,15 +583,15 @@ class Settings(QWidget):
         # --- 配色
         g3 = self._gb("grp_color")
         v3 = QVBoxLayout(g3)
-        v3.setContentsMargins(14, 12, 14, 10)
-        v3.setSpacing(8)
+        v3.setContentsMargins(_s(14), _s(12), _s(14), _s(10))
+        v3.setSpacing(_s(8))
         self.ck_auto = self._ck("chk_auto_contrast")
         self.ck_auto.stateChanged.connect(self._changed)
         v3.addWidget(self.ck_auto)
         f3 = QFormLayout()
         f3.setContentsMargins(0, 0, 0, 0)
-        f3.setHorizontalSpacing(14)
-        f3.setVerticalSpacing(8)
+        f3.setHorizontalSpacing(_s(14))
+        f3.setVerticalSpacing(_s(8))
         f3.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         f3.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
         v3.addLayout(f3)
@@ -556,8 +602,8 @@ class Settings(QWidget):
         self.c_subl = ColorButton(self.cfg["sub_fg_light"], lambda c: self._set("sub_fg_light", c), self.lang)
 
         grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
+        grid.setHorizontalSpacing(_s(10))
+        grid.setVerticalSpacing(_s(8))
         head1 = self._lb("head_time", "colhead")
         head2 = self._lb("head_date", "colhead")
         for lb in (head1, head2):
@@ -614,7 +660,7 @@ class Settings(QWidget):
 
         # --- 底部按钮
         btns = QHBoxLayout()
-        btns.setSpacing(10)
+        btns.setSpacing(_s(10))
         b_reset = self._pb("btn_reset")
         b_reset.setCursor(Qt.PointingHandCursor)
         b_reset.clicked.connect(self._reset)
@@ -640,9 +686,9 @@ class Settings(QWidget):
         w.setStyleSheet("background: transparent;")
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(8)
+        h.setSpacing(_s(8))
         h.addWidget(slider, 1)
-        label.setFixedWidth(56)
+        label.setFixedWidth(_s(56))
         label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         h.addWidget(label)
         return w
@@ -861,15 +907,17 @@ def run():
             Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     except Exception:
         pass
+    global _UI_SCALE
     app = QApplication(sys.argv)
+    _UI_SCALE = _ui_scale_for_cursor()
     app.setStyle("Fusion")
-    app.setStyleSheet(APP_QSS)
+    app.setStyleSheet(_scale_qss(APP_QSS, _UI_SCALE))
     f = QFont()
     try:
         f.setFamilies(_ui_font_families())
     except Exception:
         f = QFont(_ui_font_families()[0])
-    f.setPixelSize(13)
+    f.setPixelSize(_s(13))
     app.setFont(f)
     w = Settings()
     w.center_on_cursor_screen()

@@ -359,9 +359,9 @@ def run():
                 if not vals:
                     return
                 vals.sort()
-                luma = vals[len(vals) // 2]   # 0~100，CIELAB L*（人眼感知亮度）
+                luma = vals[len(vals) // 2]   # 0~100：感知亮度 L* + 颜色明度 V 的合成
                 # 两层滞后：小波动直接忽略，跨过明确门槛才换配色，避免来回闪
-                # 阈值按旧 sRGB 编码值 118/132/148/滞后18 换算到 L* 尺度（×100/255 ≈ 相等分界）
+                # 阈值按感知亮度尺度定，再叠明度 V 的修正后取值 50/55/61、滞后 7
                 if self._bg_luma is not None and abs(luma - self._bg_luma) < 7:
                     self._bg_luma = luma
                     return

@@ -118,13 +118,23 @@ def linear_to_L(y):
     return max(0.0, min(100.0, L))
 
 
+def lightness_score(L, V):
+    """感知亮度 L*（0~100）和明度 V（HSB 的 B，0~100）合成一个判断分。
+
+    亮度来自线性光 Rec.709 + CIELAB L*，决定黄比蓝亮这类差异；
+    明度是颜色自带的 V=max(R,G,B)，补上饱和度高的颜色自身看着发亮的部分。
+    明度只占一小份：纯蓝 V=100 但感知上很暗，不能让明度盖过亮度。
+    """
+    return 0.88 * L + 0.12 * V
+
+
 def grab_luma(x, y, w, h, step=5):
-    """抓屏幕一块算「人眼感知的平均亮度」，返回 0~100（CIELAB L*），失败返回 None。
+    """抓屏幕一块算「亮度 + 明度」的综合分，返回 0~100，失败返回 None。
 
     屏幕像素是 sRGB 编码值（gamma 编码），直接加权平均算出来是数字信号的
     线性平均——半黑半白会被算成 128 中灰，但人眼看到的其实是接近 188 的亮灰。
-    所以这里按 sRGB EOTF 解锁到线性光、按 Rec.709 权重线性平均、再转成
-    CIELAB L*（0~100），得到符合人眼感知的黑→白曲线。
+    所以先按 sRGB EOTF 解锁到线性光、按 Rec.709 权重算平均亮度，转成
+    CIELAB L*（0~100）；同时逐像素取 HSB 明度 V=max(R,G,B)/255，两者合成。
     取样方式不变（32bpp DIB 每 5 像素取 1），不碰 mfc140u.dll。
     """
     hdesk = user32.GetDesktopWindow()
@@ -159,13 +169,18 @@ def grab_luma(x, y, w, h, step=5):
             return None
 
         total = 0.0
+        total_v = 0
         n = 0
         lut = _SRGB_TO_LINEAR
         for i in range(0, size - 2, 4 * step):
             b, g, r = buf[i], buf[i + 1], buf[i + 2]
             total += 0.2126 * lut[r] + 0.7152 * lut[g] + 0.0722 * lut[b]
+            total_v += max(r, g, b)
             n += 1
-        return linear_to_L(total / max(n, 1))
+        n = max(n, 1)
+        L = linear_to_L(total / n)
+        V = total_v / n / 255.0 * 100.0
+        return lightness_score(L, V)
     finally:
         if old is not None and memdc:
             gdi32.SelectObject(memdc, old)

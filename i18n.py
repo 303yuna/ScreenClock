@@ -131,6 +131,23 @@ STRINGS = {
         "ja": "背景に合わせて自動切替（明るい背景は濃字、暗い背景は白字）",
         "en": "Auto contrast (dark text on light, white text on dark)",
     },
+    "lbl_focus_mode": {
+        "zh": "对焦模式", "ja": "フォーカスモード", "en": "Focus mode",
+    },
+    "focus_auto": {
+        "zh": "自动（多点 + 复杂背景保护）",
+        "ja": "オート（多点＋複雑な背景の保護）",
+        "en": "Auto (multi-point + complex-background guard)",
+    },
+    "focus_multi": {
+        "zh": "多点", "ja": "多点", "en": "Multi-point",
+    },
+    "focus_center": {
+        "zh": "中央重点", "ja": "中央重点", "en": "Center-weighted",
+    },
+    "focus_spot": {
+        "zh": "单点", "ja": "スポット", "en": "Spot",
+    },
     "head_time": {
         "zh": "时间", "ja": "時刻", "en": "Time",
     },

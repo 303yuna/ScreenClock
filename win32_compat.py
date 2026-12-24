@@ -128,14 +128,19 @@ def lightness_score(L, V):
     return 0.88 * L + 0.12 * V
 
 
-def grab_luma(x, y, w, h, step=5):
-    """抓屏幕一块算「亮度 + 明度」的综合分，返回 0~100，失败返回 None。
+def grab_stats(x, y, w, h, step=3):
+    """抓屏幕一块，返回像素统计；失败返回 None。
 
-    屏幕像素是 sRGB 编码值（gamma 编码），直接加权平均算出来是数字信号的
-    线性平均——半黑半白会被算成 128 中灰，但人眼看到的其实是接近 188 的亮灰。
-    所以先按 sRGB EOTF 解锁到线性光、按 Rec.709 权重算平均亮度，转成
-    CIELAB L*（0~100）；同时逐像素取 HSB 明度 V=max(R,G,B)/255，两者合成。
-    取样方式不变（32bpp DIB 每 5 像素取 1），不碰 mfc140u.dll。
+    逐像素按 sRGB EOTF 解到线性光，算 CIELAB L*（感知亮度，0~100）和
+    HSB 明度 V=max(R,G,B)/255；综合分 = 0.88*L* + 0.12*V。
+
+    返回 dict：
+      light  —— 平均综合分 0~100
+      dark   —— 暗像素（L* < 35）占比，判断压在深色物体上
+      bright —— 亮像素（L* > 70）占比
+      spread —— L* 的 90 分位减 10 分位，越大说明这块背景越花
+      n      —— 采样点数
+    取样方式不变（32bpp DIB 每 step 像素取 1），不碰 mfc140u.dll。
     """
     hdesk = user32.GetDesktopWindow()
     hdc = user32.GetWindowDC(hdesk)
@@ -168,19 +173,29 @@ def grab_luma(x, y, w, h, step=5):
         if got <= 0:
             return None
 
-        total = 0.0
+        ls = []
         total_v = 0
-        n = 0
         lut = _SRGB_TO_LINEAR
         for i in range(0, size - 2, 4 * step):
             b, g, r = buf[i], buf[i + 1], buf[i + 2]
-            total += 0.2126 * lut[r] + 0.7152 * lut[g] + 0.0722 * lut[b]
+            yv = 0.2126 * lut[r] + 0.7152 * lut[g] + 0.0722 * lut[b]
+            ls.append(linear_to_L(yv))
             total_v += max(r, g, b)
-            n += 1
-        n = max(n, 1)
-        L = linear_to_L(total / n)
-        V = total_v / n / 255.0 * 100.0
-        return lightness_score(L, V)
+        n = len(ls)
+        if not n:
+            return None
+        mean_v = total_v / n / 255.0 * 100.0
+        mean_l = sum(ls) / n
+        ls.sort()
+        p10 = ls[int((n - 1) * 0.1)]
+        p90 = ls[int((n - 1) * 0.9)]
+        return {
+            "light": lightness_score(mean_l, mean_v),
+            "dark": sum(1 for v in ls if v < 35.0) / n,
+            "bright": sum(1 for v in ls if v > 70.0) / n,
+            "spread": p90 - p10,
+            "n": n,
+        }
     finally:
         if old is not None and memdc:
             gdi32.SelectObject(memdc, old)

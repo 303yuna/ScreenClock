@@ -128,6 +128,7 @@ def run():
             self._last_geo = None
             self._bg_luma = None
             self._theme = "dark" if not conf.get("auto_contrast") else None
+            self._protect = False      # 复杂背景：自动加粗描边护字
 
             self.setWindowFlags(
                 Qt.FramelessWindowHint
@@ -231,6 +232,7 @@ def run():
                     self.setWindowOpacity(op)
                 self._bg_luma = None
                 self._theme = None if new.get("auto_contrast") else "dark"
+                self._protect = False
                 # 暂时隐藏：勾上就藏起来，进程和守护都不受影响
                 if new.get("hidden"):
                     self.hide()
@@ -337,38 +339,84 @@ def run():
             self.move(int(x), int(y))
 
         # ---------------------------------------------------------- 背景感知
-        def _grab_luma(self, x, y, w, h):
-            """抓一小块屏幕算平均亮度。只用在窗口外面的邻近区域。
-
-            pywin32 的 win32ui 会硬依赖 mfc140u.dll（目标机器未必有），
-            换成 win32_compat 的纯 ctypes GDI 实现，零外部依赖。
-            """
+        def _grab_stats(self, x, y, w, h):
+            """抓窗口外面一小块做统计。纯 ctypes GDI 实现，零外部依赖。"""
             try:
-                return win32gui.grab_luma(x, y, w, h)
+                return win32gui.grab_stats(x, y, w, h)
             except Exception:
                 return None
 
+        def _focus_mode(self):
+            """对焦模式：auto 自动 / multi 多点 / center 中央重点 / spot 单点。"""
+            m = self.cfg.get("focus_mode", "auto")
+            return m if m in ("auto", "multi", "center", "spot") else "auto"
+
+        def _zones(self, mode):
+            """对焦区域：围着窗口外围布点，全部避开窗口本身，免得拍到自己。"""
+            x, y = self.x(), self.y()
+            w, h = self.width(), self.height()
+            if mode == "spot":
+                # 单点：正上方一小块
+                return [(x + w // 2 - 10, y - 12, 20, 8)]
+            if mode == "center":
+                # 中央重点：上下横带各一条 + 左右中段，紧贴文字带
+                return [
+                    (x + w // 4, y - 12, w // 2, 8),
+                    (x + w // 4, y + h + 4, w // 2, 8),
+                    (x - 12, y + h // 4, 8, h // 2),
+                    (x + w + 4, y + h // 4, 8, h // 2),
+                ]
+            # 多点 / 自动：上下左右各切两段，共 8 区
+            hw, hh = w // 2, h // 2
+            return [
+                (x + 4, y - 12, hw - 6, 8),
+                (x + hw, y - 12, hw - 4, 8),
+                (x + 4, y + h + 4, hw - 6, 8),
+                (x + hw, y + h + 4, hw - 4, 8),
+                (x - 12, y + 4, 8, hh - 6),
+                (x - 12, y + hh, 8, hh - 4),
+                (x + w + 4, y + 4, 8, hh - 6),
+                (x + w + 4, y + hh, 8, hh - 4),
+            ]
+
         def _sample_background(self):
-            """只看窗口外面的一圈，避开自己。亮的区域用深字，暗的用白字。"""
+            """按对焦模式取外围各区统计，决定深字还是白字。
+
+            自动模式还看两件事：各区是否一边倒偏亮偏暗（混合），
+            单区是否自己就忽明忽暗（spread 大）。背景花的时候照样按综合分选色，
+            但打开 _protect，自动加粗描边把字从背景里抠出来。
+            """
             if not self.cfg.get("auto_contrast"):
+                self._protect = False
                 return
             try:
-                x, y = self.x(), self.y()
-                w, h = self.width(), self.height()
-                pts = [
-                    (max(0, min(x + w // 2 - 12, x + w - 12)), max(0, y - 12), 24, 8),
-                    (max(0, x - 12), max(0, y + h // 2 - 10), 8, 20),
-                    (max(0, x + w // 2 - 12), min(y + h + 4, 2000), 24, 8),
-                ]
-                vals = []
-                for px, py, pw, ph in pts:
-                    v = self._grab_luma(px, py, pw, ph)
-                    if v is not None:
-                        vals.append(v)
-                if not vals:
+                screen = QGuiApplication.primaryScreen()
+                if screen is None:
                     return
-                vals.sort()
-                luma = vals[len(vals) // 2]   # 0~100：感知亮度 L* + 颜色明度 V 的合成
+                geo = screen.geometry()
+                mode = self._focus_mode()
+                stats = []
+                for zx, zy, zw, zh in self._zones(mode):
+                    zx = max(geo.left(), zx)
+                    zy = max(geo.top(), zy)
+                    zw = min(geo.right() + 1, zx + zw) - zx
+                    zh = min(geo.bottom() + 1, zy + zh) - zy
+                    if zw < 3 or zh < 3:
+                        continue
+                    st = self._grab_stats(zx, zy, zw, zh)
+                    if st:
+                        stats.append(st)
+                if not stats:
+                    return
+                total_n = sum(s["n"] for s in stats)
+                luma = sum(s["light"] * s["n"] for s in stats) / total_n
+                light_n = sum(s["n"] for s in stats if s["light"] >= 55)
+                mixed = light_n > total_n * 0.12 and total_n - light_n > total_n * 0.12
+                busy = max(s["spread"] for s in stats) >= 55
+                protect = (mixed or busy) if mode in ("auto", "center", "spot") else False
+                if protect != self._protect:
+                    self._protect = protect
+                    self.update()
                 # 两层滞后：小波动直接忽略，跨过明确门槛才换配色，避免来回闪
                 # 阈值按感知亮度尺度定，再叠明度 V 的修正后取值 50/55/61、滞后 7
                 if self._bg_luma is not None and abs(luma - self._bg_luma) < 7:
@@ -411,6 +459,10 @@ def run():
             ow = float(self.cfg.get("outline_width", 0) or 0)
             if self.cfg["style"] == "watermark" and ow <= 0:
                 ow = 1.8
+            if getattr(self, "_protect", False):
+                # 背景花：描边加强一档，保证字跨在深浅两种底上都分得开
+                sa = max(sa, 200)
+                ow = max(ow, 2.4)
 
             if sa > 0 and ow > 0:
                 # 由外到内三层描边，越靠外越淡，形成一圈渐隐的暗边。

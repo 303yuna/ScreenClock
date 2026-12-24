@@ -175,6 +175,12 @@ class Settings(QWidget):
         self.ck_auto.stateChanged.connect(self._changed)
         f3.addRow("", self.ck_auto)
 
+        self.cb_focus = QComboBox()
+        for _m in ("auto", "multi", "center", "spot"):
+            self.cb_focus.addItem(i18n.t("focus_" + _m, self.lang), _m)
+        self.cb_focus.currentIndexChanged.connect(self._changed)
+        f3.addRow(self._lb("lbl_focus_mode"), self.cb_focus)
+
         self.c_fg = ColorButton(self.cfg["fg"], lambda c: self._set("fg", c), self.lang)
         self.c_sub = ColorButton(self.cfg["sub_fg"], lambda c: self._set("sub_fg", c), self.lang)
         self.c_fgl = ColorButton(self.cfg["fg_light"], lambda c: self._set("fg_light", c), self.lang)
@@ -292,6 +298,7 @@ class Settings(QWidget):
         self.ck_12.setChecked(bool(c["hour12"]))
         self.ck_hidden.setChecked(bool(c.get("hidden", False)))
         self.ck_auto.setChecked(bool(c.get("auto_contrast", True)))
+        self.cb_focus.setCurrentIndex(max(0, self.cb_focus.findData(c.get("focus_mode", "auto"))))
         self.sl_op.setValue(int(round(float(c["opacity"]) * 100)))
         self.sl_bg.setValue(int(c["bg_alpha"]))
         self.sl_sh.setValue(int(c["shadow_alpha"]))
@@ -315,6 +322,7 @@ class Settings(QWidget):
         c["hour12"] = self.ck_12.isChecked()
         c["hidden"] = self.ck_hidden.isChecked()
         c["auto_contrast"] = self.ck_auto.isChecked()
+        c["focus_mode"] = self.cb_focus.currentData()
         c["opacity"] = self.sl_op.value() / 100.0
         c["bg_alpha"] = self.sl_bg.value()
         c["shadow_alpha"] = self.sl_sh.value()
@@ -342,6 +350,8 @@ class Settings(QWidget):
         for cb in (self.cb_tw, self.cb_dw):
             for i in range(cb.count()):
                 cb.setItemText(i, i18n.t("weight_" + cb.itemData(i), self.lang))
+        for i in range(self.cb_focus.count()):
+            self.cb_focus.setItemText(i, i18n.t("focus_" + self.cb_focus.itemData(i), self.lang))
         for c in (self.c_fg, self.c_sub, self.c_fgl, self.c_subl):
             c._lang = self.lang
 

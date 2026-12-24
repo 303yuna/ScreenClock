@@ -173,27 +173,30 @@ def grab_stats(x, y, w, h, step=3):
         if got <= 0:
             return None
 
-        ls = []
+        samples = []
         total_v = 0
         lut = _SRGB_TO_LINEAR
         for i in range(0, size - 2, 4 * step):
             b, g, r = buf[i], buf[i + 1], buf[i + 2]
             yv = 0.2126 * lut[r] + 0.7152 * lut[g] + 0.0722 * lut[b]
-            ls.append(linear_to_L(yv))
+            samples.append((linear_to_L(yv), yv))
             total_v += max(r, g, b)
-        n = len(ls)
+        n = len(samples)
         if not n:
             return None
         mean_v = total_v / n / 255.0 * 100.0
-        mean_l = sum(ls) / n
-        ls.sort()
-        p10 = ls[int((n - 1) * 0.1)]
-        p90 = ls[int((n - 1) * 0.9)]
+        mean_l = sum(p[0] for p in samples) / n
+        samples.sort()
+        i10 = int((n - 1) * 0.1)
+        i90 = int((n - 1) * 0.9)
+        p10, p90 = samples[i10][0], samples[i90][0]
         return {
             "light": lightness_score(mean_l, mean_v),
-            "dark": sum(1 for v in ls if v < 35.0) / n,
-            "bright": sum(1 for v in ls if v > 70.0) / n,
+            "dark": sum(1 for p in samples if p[0] < 35.0) / n,
+            "bright": sum(1 for p in samples if p[0] > 70.0) / n,
             "spread": p90 - p10,
+            "y_lo": samples[i10][1],   # 暗端像素的线性亮度
+            "y_hi": samples[i90][1],   # 亮端像素的线性亮度
             "n": n,
         }
     finally:

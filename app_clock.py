@@ -19,6 +19,24 @@ from app_config import (APP_DIR, CONFIG_PATH, LOG_PATH, DEFAULT_CONFIG,
 import i18n
 
 
+def _hex_luminance(h):
+    """#RRGGBB → 相对亮度 Y（WCAG 定义）。"""
+    h = (h or "#FFFFFF").strip().lstrip("#")
+    try:
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    except Exception:
+        return 1.0
+    def lin(c):
+        x = c / 255.0
+        return x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def _contrast_ratio(y1, y2):
+    hi, lo = max(y1, y2), min(y1, y2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
 def format_date(now, lang, edge_right):
     """日期文案。中文按对齐方向排：对齐边是「里」，月份贴里、星期在外。
     贴右（右对齐）→ 周四 12月24日；贴左（左对齐）→ 12月24日 周四。"""
@@ -399,6 +417,31 @@ def run():
                 if protect != self._protect:
                     self._protect = protect
                     self.update()
+                if protect:
+                    # 复杂背景：深字、白字分别和每个区的暗端/亮端算对比度，
+                    # 谁在最差的那一块上还能看清就用谁——不是只看平均亮度。
+                    y_dark = _hex_luminance(self.cfg.get("fg_light", "#171B22"))
+                    y_white = _hex_luminance(self.cfg.get("fg", "#FFFFFF"))
+                    worst_dark = worst_white = 99.0
+                    for s in stats:
+                        pts = [s["y_hi"]]
+                        if s["dark"] >= 0.15:
+                            pts.append(s["y_lo"])
+                        for yv in pts:
+                            worst_dark = min(worst_dark, _contrast_ratio(y_dark, yv))
+                            worst_white = min(worst_white, _contrast_ratio(y_white, yv))
+                    want = "light" if worst_dark >= worst_white else "dark"
+                    # 两种都勉强时保持现状，避免来回闪
+                    if self._theme and want != self._theme:
+                        a, b = ((worst_dark, worst_white) if want == "light"
+                                else (worst_white, worst_dark))
+                        if a < b * 1.15:
+                            want = self._theme
+                    self._bg_luma = luma
+                    if self._theme != want:
+                        self._theme = want
+                        self.update()
+                    return
                 # 两层滞后：小波动直接忽略，跨过明确门槛才换配色，避免来回闪
                 # 阈值按感知亮度尺度定，再叠明度 V 的修正后取值 50/55/61、滞后 7
                 if self._bg_luma is not None and abs(luma - self._bg_luma) < 7:

@@ -261,7 +261,7 @@ def run():
             elif lang == "ja":
                 dt = "%s%d日 (%s)" % (mon, now.day, week)
             else:
-                dt = "%s%d日 %s" % (mon, now.day, week)
+                dt = "%s%s%d日" % (week, mon, now.day)
             return tm, dt
 
         def _resize_to_content(self):
@@ -355,12 +355,27 @@ def run():
             except Exception as e:
                 log("背景采样失败: %r" % (e,))
 
+        def _align_left(self):
+            """贴在屏幕左边时文字左对齐，贴右边时右对齐——跟窗口贴边方向一致。"""
+            pos = self.cfg.get("position")
+            if pos in ("bottom-left", "top-left"):
+                return True
+            if pos == "custom" and self.cfg.get("custom_x") is not None:
+                try:
+                    scr = QGuiApplication.primaryScreen()
+                    if scr is not None:
+                        g = scr.availableGeometry()
+                        return int(self.cfg["custom_x"]) + self.width() // 2 < g.center().x()
+                except Exception:
+                    pass
+            return False
+
         def _draw(self, p, rect, text, font, color):
             """底板越淡，文字就越需要轮廓撑着——描边比投影更抗背景干扰。"""
             from PySide6.QtGui import QPainterPath
             fm = QFontMetrics(font)
             tw = fm.horizontalAdvance(text)
-            x = rect.right() - tw
+            x = rect.left() if self._align_left() else rect.right() - tw
             y = rect.top() + (rect.height() - fm.height()) / 2.0 + fm.ascent()
 
             path = QPainterPath()

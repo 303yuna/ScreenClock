@@ -261,7 +261,11 @@ def run():
             elif lang == "ja":
                 dt = "%s%d日 (%s)" % (mon, now.day, week)
             else:
-                dt = "%s%d日 %s" % (mon, now.day, week)
+                # 贴左：星期在屏幕外侧（左），月份在里侧；贴右反过来
+                if self._align_left():
+                    dt = "%s %s%d日" % (week, mon, now.day)
+                else:
+                    dt = "%s%d日 %s" % (mon, now.day, week)
             return tm, dt
 
         def _resize_to_content(self):
@@ -356,27 +360,30 @@ def run():
                 log("背景采样失败: %r" % (e,))
 
         def _align_left(self):
-            """贴在屏幕左边时文字左对齐，贴右边时右对齐——跟窗口贴边方向一致。"""
-            pos = self.cfg.get("position")
-            if pos in ("bottom-left", "top-left"):
-                return True
-            if pos == "custom" and self.cfg.get("custom_x") is not None:
-                try:
-                    scr = QGuiApplication.primaryScreen()
-                    if scr is not None:
-                        g = scr.availableGeometry()
-                        return int(self.cfg["custom_x"]) + self.width() // 2 < g.center().x()
-                except Exception:
-                    pass
-            return False
+            """窗口实际贴在屏幕左半边就左对齐，右半边就右对齐。"""
+            try:
+                scr = QGuiApplication.primaryScreen()
+                if scr is not None:
+                    g = scr.availableGeometry()
+                    return (self.x() + self.width() / 2.0) < g.center().x()
+            except Exception:
+                pass
+            return self.cfg.get("position") in ("bottom-left", "top-left")
 
-        def _draw(self, p, rect, text, font, color):
+        def _line_x(self, text_w, left):
+            """左对齐钉在左内边距，右对齐钉在右内边距。"""
+            pad = int(self.cfg.get("pad_x", 20))
+            if self._align_left():
+                return float(pad)
+            return float(self.width() - pad - text_w)
+
+        def _draw(self, p, top, height, text, font, color):
             """底板越淡，文字就越需要轮廓撑着——描边比投影更抗背景干扰。"""
             from PySide6.QtGui import QPainterPath
             fm = QFontMetrics(font)
             tw = fm.horizontalAdvance(text)
-            x = rect.left() if self._align_left() else rect.right() - tw
-            y = rect.top() + (rect.height() - fm.height()) / 2.0 + fm.ascent()
+            x = self._line_x(tw, True)
+            y = top + (height - fm.height()) / 2.0 + fm.ascent()
 
             path = QPainterPath()
             path.addText(x, y, font, text)
@@ -433,19 +440,16 @@ def run():
                     p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1),
                                       radius, radius)
 
-                left = pad_x
                 top = pad_y
                 if self._theme == "light":
                     fg_c, sub_c = self.cfg["fg_light"], self.cfg["sub_fg_light"]
                 else:
                     fg_c, sub_c = self.cfg["fg"], self.cfg["sub_fg"]
 
-                self._draw(p, QRectF(left, top, self.txt_w, self.h_time),
-                           tm, self.f_time, fg_c)
+                self._draw(p, top, self.h_time, tm, self.f_time, fg_c)
 
                 if self.cfg["show_date"]:
-                    self._draw(p, QRectF(left, top + self.h_time + self.gap,
-                                         self.txt_w, self.h_date),
+                    self._draw(p, top + self.h_time + self.gap, self.h_date,
                                dt, self.f_date, sub_c)
 
                 p.end()

@@ -174,6 +174,19 @@ class WinComboBox(QComboBox):
         win.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         win.setAttribute(Qt.WA_TranslucentBackground, True)
         win.setAutoFillBackground(False)
+        # 去掉 Qt 弹层容器自带的方形灰框，只留下里面圆角白卡片
+        try:
+            win.setFrameShape(QFrame.NoFrame)
+            win.setLineWidth(0)
+            win.setStyleSheet("QComboBoxPrivateContainer { border: none; background: transparent; }")
+            v = self.view()
+            v.setAttribute(Qt.WA_StyledBackground, True)
+            v.setStyleSheet(
+                "QListView { background: #FFFFFF; border: 1px solid #E1E1E1;"
+                " border-radius: 8px; padding: 4px; outline: 0; }")
+            v.viewport().setAutoFillBackground(False)
+        except Exception:
+            pass
 
     def showPopup(self):
         self._fix_popup()

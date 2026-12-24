@@ -608,8 +608,21 @@ def run():
                 self._collide = False
 
         def _update_line(self, key, text, font, top, height, pts):
-            """整行一起判：整行一个颜色、一个描边档位，不逐字拆。"""
-            row_pts = [p for p in pts if top - 2 <= p[1] <= top + height + 2]
+            """整行一起判：整行一个颜色、一个描边档位，不逐字拆。
+
+            只看这一行字实际落笔的范围（字宽 × 字高），不再拿整个窗口矩形
+            去采样——窗口左右还留着 pad_x 的透明边，压到桌面亮缝上会把
+            整行判反。字形遮罩已经剔掉自己画的字，剩下的空隙就是字底真背景。
+            """
+            fm = QFontMetrics(font)
+            tw = fm.horizontalAdvance(text)
+            x0 = self._line_x(tw)
+            x1 = x0 + tw
+            y0 = top + (height - fm.height()) / 2.0
+            y1 = y0 + fm.height()
+            row_pts = [p for p in pts
+                       if x0 - 2.0 <= p[0] <= x1 + 2.0
+                       and y0 - 2.0 <= p[1] <= y1 + 2.0]
             s = self._stats_of(row_pts)
             if s is None:
                 return
@@ -629,6 +642,29 @@ def run():
                 old = old[0] if old else None
             self._line_cells[key] = self._judge_cell(s, old, locked, self._collide)
 
+        def _text_box(self, tm, dt):
+            """时间+日期两行字形实际覆盖的紧凑包围盒（窗口内坐标）。"""
+            from PySide6.QtCore import QRectF
+            fm = QFontMetrics(self.f_time)
+            tw = fm.horizontalAdvance(tm)
+            x0 = self._line_x(tw)
+            y0 = self._pad_y + (self.h_time - fm.height()) / 2.0
+            box = QRectF(x0, y0, tw, fm.height())
+            if self.cfg["show_date"]:
+                fm2 = QFontMetrics(self.f_date)
+                tw2 = fm2.horizontalAdvance(dt)
+                x2 = self._line_x(tw2)
+                y2 = (self._pad_y + self.h_time + self.gap
+                      + (self.h_date - fm2.height()) / 2.0)
+                box = box.united(QRectF(x2, y2, tw2, fm2.height()))
+            sx = max(0, int(box.left()) - 1)
+            sy = max(0, int(box.top()) - 1)
+            ex = min(self.width(), int(box.right() + 1.99) + 1)
+            ey = min(self.height(), int(box.bottom() + 1.99) + 1)
+            if ex - sx < 8 or ey - sy < 8:
+                return None
+            return sx, sy, ex - sx, ey - sy
+
         def _sample_background(self):
             """全自动判定：抓窗口整块、用字形遮罩剔掉自己的字，整行给
             时间/日期定统一的字色和描边档位（没有底板）。"""
@@ -639,12 +675,23 @@ def run():
                 self._check_collide()
                 x, y = self.x(), self.y()
                 w, h = self.width(), self.height()
-                mask = self._glyph_mask()
-                pts = win32gui.grab_window(x, y, w, h, mask, step=2)
-                if not pts:
-                    return
                 now = datetime.datetime.now()
                 tm, dt = self._texts(now)
+                # 只采文字实际占的那一块，窗口内边距不算——不然时钟贴着
+                # 深浅交界时，左边留白会把浅色算进来，把字判成深色
+                box = self._text_box(tm, dt)
+                if box is None:
+                    return
+                sx, sy, sw, sh = box
+                mask = self._glyph_mask()
+                sub = bytearray(sw * sh)
+                for yy in range(sh):
+                    src = (sy + yy) * w + sx
+                    sub[yy * sw:(yy + 1) * sw] = mask[src:src + sw]
+                pts = win32gui.grab_window(x + sx, y + sy, sw, sh, sub, step=2)
+                if not pts:
+                    return
+                pts = [(p[0] + sx, p[1] + sy) + p[2:] for p in pts]
                 pad_y = self._pad_y
                 self._update_line("time", tm, self.f_time, pad_y,
                                   self.h_time, pts)

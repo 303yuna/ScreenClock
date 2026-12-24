@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_config import CONFIG_PATH, DEFAULT_CONFIG, load_config, save_config
+from app_clock import screen_class, screen_scale
 import i18n
 
 
@@ -392,6 +393,16 @@ class Settings(QWidget):
         # --- 位置
         g1 = self._gb("grp_position")
         f1 = self._form(g1)
+        self.cb_screen = QComboBox()
+        self.cb_screen.setCursor(Qt.PointingHandCursor)
+        self.cb_screen.currentIndexChanged.connect(self._screen_changed)
+        f1.addRow(self._lb("lbl_screen"), self.cb_screen)
+        self.lb_screen_info = QLabel()
+        self.lb_screen_info.setObjectName("hint")
+        self.lb_screen_info.setWordWrap(True)
+        f1.addRow("", self.lb_screen_info)
+        self._fill_screens()
+
         self.cb_pos = QComboBox()
         self.cb_pos.setCursor(Qt.PointingHandCursor)
         for _pos in ("bottom-right", "bottom-left", "top-right", "top-left"):
@@ -566,11 +577,71 @@ class Settings(QWidget):
         h.addWidget(label)
         return w
 
+    # ------------------------------------------------------------ 屏幕
+    def _fill_screens(self):
+        """列出当前所有屏幕：屏幕 N · 物理分辨率 类别。"""
+        try:
+            screens = QGuiApplication.screens()
+        except Exception:
+            screens = []
+        cur = self.cb_screen.currentData()
+        self.cb_screen.blockSignals(True)
+        self.cb_screen.clear()
+        for i, scr in enumerate(screens):
+            self.cb_screen.addItem(self._screen_label(i, scr), i)
+        self.cb_screen.blockSignals(False)
+        if cur is not None:
+            j = self.cb_screen.findData(int(cur))
+            if j >= 0:
+                self.cb_screen.setCurrentIndex(j)
+
+    def _screen_label(self, idx, screen):
+        prefix = i18n.t("screen_prefix", self.lang) % (idx + 1)
+        try:
+            dpr = screen.devicePixelRatio() or 1.0
+            w = int(round(screen.size().width() * dpr))
+            h = int(round(screen.size().height() * dpr))
+            return "%s · %d×%d %s" % (prefix, w, h, screen_class(screen))
+        except Exception:
+            return prefix
+
+    def _current_screen(self):
+        try:
+            screens = QGuiApplication.screens()
+        except Exception:
+            return None
+        idx = self.cb_screen.currentData()
+        if idx is None:
+            idx = 0
+        try:
+            return screens[int(idx)]
+        except Exception:
+            return screens[0] if screens else None
+
+    def _screen_changed(self, *_):
+        self._update_screen_info()
+        self._changed()
+
+    def _update_screen_info(self):
+        scr = self._current_screen()
+        if scr is None:
+            self.lb_screen_info.setText("")
+            return
+        cls = screen_class(scr)
+        sc = screen_scale(scr)
+        self.lb_screen_info.setText(
+            i18n.t("screen_info", self.lang) % (cls, "%.2f" % sc))
+
     # ------------------------------------------------------------ 数据
     def _load_into_ui(self):
         c = self.cfg
         li = self.cb_lang.findData(c.get("language", "") or "")
         self.cb_lang.setCurrentIndex(max(0, li))
+        si = self.cb_screen.findData(int(c.get("screen", 0) or 0))
+        self.cb_screen.blockSignals(True)
+        self.cb_screen.setCurrentIndex(max(0, si))
+        self.cb_screen.blockSignals(False)
+        self._update_screen_info()
         idx = self.cb_pos.findData(c["position"])
         self.cb_pos.setCurrentIndex(max(0, idx))
         self.sp_mx.setValue(int(c["margin_x"]))
@@ -595,6 +666,8 @@ class Settings(QWidget):
 
     def _collect(self):
         c = self.cfg
+        sd = self.cb_screen.currentData()
+        c["screen"] = int(sd) if sd is not None else 0
         c["position"] = self.cb_pos.currentData()
         c["margin_x"] = self.sp_mx.value()
         c["margin_y"] = self.sp_my.value()
@@ -627,6 +700,8 @@ class Settings(QWidget):
                     w.update()
         for w, key in self._sf:
             w.setSuffix(i18n.t(key, self.lang))
+        self._fill_screens()
+        self._update_screen_info()
         for i in range(self.cb_lang.count()):
             data = self.cb_lang.itemData(i) or ""
             key = "lang_follow_system" if not data else "lang_" + data
@@ -677,8 +752,11 @@ class Settings(QWidget):
 
     def _reset(self):
         keep_lang = self.cfg.get("language", "")
+        keep_screen = self.cb_screen.currentData()
         self.cfg = dict(DEFAULT_CONFIG)
         self.cfg["language"] = keep_lang
+        if keep_screen is not None:
+            self.cfg["screen"] = int(keep_screen)
         self.c_fg._color = self.cfg["fg"]; self.c_fg._repaint()
         self.c_sub._color = self.cfg["sub_fg"]; self.c_sub._repaint()
         self.c_fgl._color = self.cfg["fg_light"]; self.c_fgl._repaint()

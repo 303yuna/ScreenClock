@@ -43,6 +43,7 @@ DEFAULT_CONFIG = {
     "language": "",               # "" = 跟随系统；zh / ja / en 手动指定
     "style": "panel",             # panel = 淡底板 / watermark = 纯文字（更像系统水印）
     "auto_contrast": True,        # 自动分辨背景明暗，浅底用深字、深底用白字
+    "screen": 0,                  # 显示在哪个屏幕（0 起，按系统屏幕列表顺序）
     "position": "bottom-right",   # bottom-right / bottom-left / top-right / top-left / custom
     "custom_x": None,
     "custom_y": None,

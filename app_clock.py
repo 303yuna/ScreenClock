@@ -38,6 +38,39 @@ def _contrast_ratio(y1, y2):
     return (hi + 0.05) / (lo + 0.05)
 
 
+def screen_scale(screen):
+    """按目标屏幕的逻辑宽度算 UI 缩放：1920 逻辑宽（1080P@100%）为 1.0。
+
+    用逻辑宽度而不是物理像素——4K 开 200% 缩放时逻辑宽仍是 1920，
+    系统已经把像素放大过一次，这里不会再放大第二次；4K 只开 100% 时
+    逻辑宽 3840，就自动放大到 2 倍；2K@100% 放大到 1.33 倍。
+    """
+    try:
+        w = float(screen.size().width())
+    except Exception:
+        return 1.0
+    if w <= 0:
+        return 1.0
+    return max(0.8, min(2.2, round(w / 1920.0, 2)))
+
+
+def screen_class(screen):
+    """按物理分辨率归类：4K / 2K / 1080P / 720P。"""
+    try:
+        dpr = float(screen.devicePixelRatio() or 1.0)
+        w = int(round(screen.size().width() * dpr))
+        h = int(round(screen.size().height() * dpr))
+    except Exception:
+        return "1080P"
+    if w >= 3800 or h >= 2100:
+        return "4K"
+    if w >= 2500 or h >= 1400:
+        return "2K"
+    if w >= 1900 or h >= 1060:
+        return "1080P"
+    return "720P"
+
+
 def format_date(now, lang, edge_right):
     """日期文案。中文按对齐方向排：对齐边是「里」，月份贴里、星期在外。
     贴右（右对齐）→ 周四 12月24日；贴左（左对齐）→ 12月24日 周四。"""
@@ -150,6 +183,9 @@ def run():
             self._line_last = {"time": None, "date": None}   # 上一帧整行统计
             self._line_dyn = {"time": 0, "date": 0}          # 连续变化计数（动态场景锁色）
             self._collide = False                            # 时钟压在别的应用窗口上
+            self._scale = 1.0                                # 按目标屏幕分辨率折算的缩放
+            self._pad_x = int(conf.get("pad_x", 20))
+            self._pad_y = int(conf.get("pad_y", 12))
 
             self.setWindowFlags(
                 Qt.FramelessWindowHint
@@ -265,7 +301,23 @@ def run():
             except Exception as e:
                 log("配置重载失败: %r" % (e,))
 
+        def _target_screen(self):
+            """配置选中的屏幕；下标越界就退回第一块屏。"""
+            screens = QGuiApplication.screens()
+            if not screens:
+                return QGuiApplication.primaryScreen()
+            try:
+                idx = int(self.cfg.get("screen", 0) or 0)
+            except Exception:
+                idx = 0
+            if idx < 0 or idx >= len(screens):
+                idx = 0
+            return screens[idx]
+
         def _build_fonts(self):
+            screen = self._target_screen()
+            self._scale = screen_scale(screen)
+            sc = self._scale
             wmap = {
                 "thin": QFont.Thin, "light": QFont.Light, "regular": QFont.Normal,
                 "medium": QFont.Medium, "bold": QFont.Bold, "black": QFont.Black,
@@ -275,7 +327,7 @@ def run():
                              "Segoe UI Variable Display", "Segoe UI",
                              "Microsoft YaHei UI"])
             self.f_time = QFont(fam, 1)
-            self.f_time.setPixelSize(int(self.cfg["time_size"]))
+            self.f_time.setPixelSize(max(8, int(round(int(self.cfg["time_size"]) * sc))))
             self.f_time.setWeight(wmap.get(self.cfg.get("time_weight"), QFont.Bold))
             self.f_time.setStyleStrategy(QFont.PreferAntialias)
 
@@ -290,7 +342,7 @@ def run():
                 fam2 = pick_font(["HarmonyOS Sans SC", "Microsoft YaHei UI",
                                   "Segoe UI", "Bahnschrift"])
             self.f_date = QFont(fam2, 1)
-            self.f_date.setPixelSize(int(self.cfg["date_size"]))
+            self.f_date.setPixelSize(max(6, int(round(int(self.cfg["date_size"]) * sc))))
             self.f_date.setWeight(wmap.get(self.cfg.get("date_weight"), QFont.Normal))
 
         def _edge_right(self):
@@ -302,7 +354,7 @@ def run():
                 return False
             # 自定义位置：看窗口落在屏幕哪半边
             try:
-                screen = QGuiApplication.primaryScreen()
+                screen = self._target_screen()
                 if screen is not None:
                     cx = self.cfg.get("custom_x")
                     if cx is None:
@@ -334,19 +386,22 @@ def run():
             self.h_date = fm_d.height() if has_date else 0
             self.gap = 1 if has_date else 0
 
-            pad_x = int(self.cfg["pad_x"])
-            pad_y = int(self.cfg["pad_y"])
+            pad_x = int(round(int(self.cfg["pad_x"]) * self._scale))
+            pad_y = int(round(int(self.cfg["pad_y"]) * self._scale))
+            self._pad_x = pad_x
+            self._pad_y = pad_y
             w = self.txt_w + pad_x * 2
             h = self.h_time + self.h_date + self.gap + pad_y * 2
             self.setFixedSize(int(w), int(h))
 
         def _place(self):
-            screen = QGuiApplication.primaryScreen()
+            screen = self._target_screen()
             if screen is None:
                 return
             geo = screen.availableGeometry()
             pos = self.cfg["position"]
-            mx, my = int(self.cfg["margin_x"]), int(self.cfg["margin_y"])
+            mx = int(round(int(self.cfg["margin_x"]) * self._scale))
+            my = int(round(int(self.cfg["margin_y"]) * self._scale))
             w, h = self.width(), self.height()
             if pos == "custom" and self.cfg["custom_x"] is not None:
                 x, y = int(self.cfg["custom_x"]), int(self.cfg["custom_y"])
@@ -374,7 +429,7 @@ def run():
             p.setBrush(QColor(255, 255, 255))
             now = datetime.datetime.now()
             tm, dt = self._texts(now)
-            pad_y = int(self.cfg["pad_y"])
+            pad_y = self._pad_y
             rows = [(tm, self.f_time, pad_y, self.h_time)]
             if self.cfg["show_date"]:
                 rows.append((dt, self.f_date,
@@ -590,7 +645,7 @@ def run():
                     return
                 now = datetime.datetime.now()
                 tm, dt = self._texts(now)
-                pad_y = int(self.cfg["pad_y"])
+                pad_y = self._pad_y
                 self._update_line("time", tm, self.f_time, pad_y,
                                   self.h_time, pts)
                 if self.cfg["show_date"]:
@@ -602,7 +657,7 @@ def run():
 
         def _line_x(self, text_w):
             """朝时钟靠的那一边对齐：贴右贴右内边距，贴左贴左内边距。"""
-            pad = int(self.cfg.get("pad_x", 20))
+            pad = self._pad_x
             if self._edge_right():
                 return float(self.width() - pad - text_w)
             return float(pad)
@@ -621,18 +676,19 @@ def run():
             self._paint_glyphs(p, [(path, color, theme, level)])
 
         def _outline_params(self, level):
+            sc = self._scale
             sa = int(self.cfg["shadow_alpha"])
-            ow = float(self.cfg.get("outline_width", 0) or 0)
+            ow = float(self.cfg.get("outline_width", 0) or 0) * sc
             if self.cfg["style"] == "watermark" and ow <= 0:
-                ow = 1.8
+                ow = 1.8 * sc
             if level >= 1:
-                ow = max(ow, 1.2)
+                ow = max(ow, 1.2 * sc)
                 sa = max(sa, 150)
             if level >= 2:
-                ow = max(ow, 2.05)
+                ow = max(ow, 2.05 * sc)
                 sa = max(sa, 180)
             if level >= 3:
-                ow = max(ow, 2.7)
+                ow = max(ow, 2.7 * sc)
                 sa = max(sa, 200)
             return sa, ow
 
@@ -678,8 +734,8 @@ def run():
 
                 now = datetime.datetime.now()
                 tm, dt = self._texts(now)
-                pad_y = int(self.cfg["pad_y"])
-                radius = float(self.cfg["corner_radius"])
+                pad_y = self._pad_y
+                radius = float(self.cfg["corner_radius"]) * self._scale
 
                 bg_alpha = 0 if self.cfg["style"] == "watermark" else int(self.cfg["bg_alpha"])
                 if bg_alpha > 0:
@@ -721,10 +777,11 @@ def run():
                     self.show()
                 # 注: 试过 raise_ / SetWindowPos 定期重提，对"自己也是置顶"的全屏窗口无效——
                 # 两个 topmost 窗口之间，后插入的就在上面，重设 topmost 不改变同组顺序。
-                screen = QGuiApplication.primaryScreen()
+                screen = self._target_screen()
                 if screen is not None:
                     geo = screen.availableGeometry()
-                    key = (geo.width(), geo.height(), geo.x(), geo.y())
+                    key = (id(screen), int(self.cfg.get("screen", 0) or 0),
+                           geo.width(), geo.height(), geo.x(), geo.y(), self._scale)
                     if self._last_geo != key:
                         self._last_geo = key
                         self._place()

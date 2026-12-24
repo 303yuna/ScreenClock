@@ -58,6 +58,17 @@ STRINGS = {
         "ja": "変更すると、画面の時計にすぐ反映されます。",
         "en": "Changes apply to the on-screen clock instantly.",
     },
+    "lbl_screen": {
+        "zh": "显示器", "ja": "ディスプレイ", "en": "Display",
+    },
+    "screen_prefix": {
+        "zh": "屏幕 %d", "ja": "ディスプレイ %d", "en": "Display %d",
+    },
+    "screen_info": {
+        "zh": "%s · 自动缩放 %s×",
+        "ja": "%s · 自動縮放 %s×",
+        "en": "%s · auto scale ×%s",
+    },
     "grp_position": {
         "zh": "位置", "ja": "位置", "en": "Position",
     },

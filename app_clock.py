@@ -346,27 +346,10 @@ def run():
             except Exception:
                 return None
 
-        def _focus_mode(self):
-            """对焦模式：auto 自动 / multi 多点 / center 中央重点 / spot 单点。"""
-            m = self.cfg.get("focus_mode", "auto")
-            return m if m in ("auto", "multi", "center", "spot") else "auto"
-
-        def _zones(self, mode):
-            """对焦区域：围着窗口外围布点，全部避开窗口本身，免得拍到自己。"""
+        def _zones(self):
+            """对焦区域：围着窗口外围布 8 个区，全部避开窗口本身，免得拍到自己。"""
             x, y = self.x(), self.y()
             w, h = self.width(), self.height()
-            if mode == "spot":
-                # 单点：正上方一小块
-                return [(x + w // 2 - 10, y - 12, 20, 8)]
-            if mode == "center":
-                # 中央重点：上下横带各一条 + 左右中段，紧贴文字带
-                return [
-                    (x + w // 4, y - 12, w // 2, 8),
-                    (x + w // 4, y + h + 4, w // 2, 8),
-                    (x - 12, y + h // 4, 8, h // 2),
-                    (x + w + 4, y + h // 4, 8, h // 2),
-                ]
-            # 多点 / 自动：上下左右各切两段，共 8 区
             hw, hh = w // 2, h // 2
             return [
                 (x + 4, y - 12, hw - 6, 8),
@@ -380,11 +363,11 @@ def run():
             ]
 
         def _sample_background(self):
-            """按对焦模式取外围各区统计，决定深字还是白字。
+            """自动判定：外围 8 区各取统计，自己决定怎么判，不用人管。
 
-            自动模式还看两件事：各区是否一边倒偏亮偏暗（混合），
-            单区是否自己就忽明忽暗（spread 大）。背景花的时候照样按综合分选色，
-            但打开 _protect，自动加粗描边把字从背景里抠出来。
+            各区一边倒偏亮或偏暗 → 按加权综合分分黑白；
+            各区明暗分歧、或某区自己忽明忽暗（spread 大）→ 判为复杂背景，
+            照样按综合分选色，但打开 _protect 自动加粗描边把字抠出来。
             """
             if not self.cfg.get("auto_contrast"):
                 self._protect = False
@@ -394,9 +377,8 @@ def run():
                 if screen is None:
                     return
                 geo = screen.geometry()
-                mode = self._focus_mode()
                 stats = []
-                for zx, zy, zw, zh in self._zones(mode):
+                for zx, zy, zw, zh in self._zones():
                     zx = max(geo.left(), zx)
                     zy = max(geo.top(), zy)
                     zw = min(geo.right() + 1, zx + zw) - zx
@@ -413,7 +395,7 @@ def run():
                 light_n = sum(s["n"] for s in stats if s["light"] >= 55)
                 mixed = light_n > total_n * 0.12 and total_n - light_n > total_n * 0.12
                 busy = max(s["spread"] for s in stats) >= 55
-                protect = (mixed or busy) if mode in ("auto", "center", "spot") else False
+                protect = mixed or busy
                 if protect != self._protect:
                     self._protect = protect
                     self.update()

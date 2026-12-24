@@ -261,11 +261,7 @@ def run():
             elif lang == "ja":
                 dt = "%s%d日 (%s)" % (mon, now.day, week)
             else:
-                # 贴左：星期在屏幕外侧（左），月份在里侧；贴右反过来
-                if self._align_left():
-                    dt = "%s %s%d日" % (week, mon, now.day)
-                else:
-                    dt = "%s%d日 %s" % (mon, now.day, week)
+                dt = "%s %s%d日" % (week, mon, now.day)
             return tm, dt
 
         def _resize_to_content(self):
@@ -360,22 +356,13 @@ def run():
                 log("背景采样失败: %r" % (e,))
 
         def _align_left(self):
-            """窗口实际贴在屏幕左半边就左对齐，右半边就右对齐。"""
-            try:
-                scr = QGuiApplication.primaryScreen()
-                if scr is not None:
-                    g = scr.availableGeometry()
-                    return (self.x() + self.width() / 2.0) < g.center().x()
-            except Exception:
-                pass
-            return self.cfg.get("position") in ("bottom-left", "top-left")
+            """不管时钟贴屏幕哪边，文字永远左对齐。"""
+            return True
 
         def _line_x(self, text_w, left):
-            """左对齐钉在左内边距，右对齐钉在右内边距。"""
+            """左对齐：整行钉在左内边距。"""
             pad = int(self.cfg.get("pad_x", 20))
-            if self._align_left():
-                return float(pad)
-            return float(self.width() - pad - text_w)
+            return float(pad)
 
         def _draw(self, p, top, height, text, font, color):
             """底板越淡，文字就越需要轮廓撑着——描边比投影更抗背景干扰。"""

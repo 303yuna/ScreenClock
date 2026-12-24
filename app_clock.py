@@ -261,7 +261,7 @@ def run():
             elif lang == "ja":
                 dt = "%s%d日 (%s)" % (mon, now.day, week)
             else:
-                dt = "%s%s%d日" % (week, mon, now.day)
+                dt = "%s%d日 %s" % (mon, now.day, week)
             return tm, dt
 
         def _resize_to_content(self):

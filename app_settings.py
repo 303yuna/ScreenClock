@@ -12,12 +12,13 @@ import sys
 import json
 
 from PySide6.QtCore import Qt, QTimer, QRectF, QSize
-from PySide6.QtGui import QColor, QPainter, QFont, QFontDatabase, QGuiApplication, QCursor
+from PySide6.QtGui import (QColor, QPainter, QFont, QFontDatabase, QGuiApplication,
+                           QCursor, QPen, QPainterPath, QRegion)
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QGroupBox,
-    QComboBox, QSpinBox, QSlider, QCheckBox, QPushButton, QLabel,
+    QComboBox, QSlider, QCheckBox, QPushButton, QLabel,
     QColorDialog, QScrollArea, QFrame, QGridLayout, QSizePolicy,
-    QGraphicsDropShadowEffect
+    QGraphicsDropShadowEffect, QListView
 )
 
 from app_config import CONFIG_PATH, DEFAULT_CONFIG, load_config, save_config
@@ -74,31 +75,38 @@ QGroupBox::title {
     font-size: 13px;
 }
 
-QComboBox, QSpinBox {
+QComboBox {
     min-width: 130px;
     background: #FFFFFF;
     color: #1A1A1A;
     border: 1px solid #D3D3D3;
     border-bottom-color: #B6B6B6;
     border-radius: 5px;
-    padding: 3px 9px;
+    padding: 3px 26px 3px 9px;
     min-height: 22px;
 }
-QComboBox:hover, QSpinBox:hover { background: #FAFAFA; border-color: #C4C4C4; }
-QComboBox:focus, QSpinBox:focus { border: 1px solid #0067C0; border-bottom: 2px solid #0067C0; }
+QComboBox:hover { background: #FAFAFA; border-color: #C4C4C4; }
+QComboBox:focus { border: 1px solid #0067C0; border-bottom: 2px solid #0067C0; }
 QComboBox::drop-down { border: none; width: 24px; }
+QComboBox::down-arrow { image: none; width: 0px; height: 0px; }
 QComboBox QAbstractItemView {
     background: #FFFFFF;
     color: #1A1A1A;
-    border: 1px solid #E0E0E0;
+    border: 1px solid #E1E1E1;
+    border-radius: 8px;
     outline: 0;
     padding: 4px;
-    selection-background-color: #E8F1FB;
+    selection-background-color: transparent;
     selection-color: #1A1A1A;
 }
-QSpinBox::up-button, QSpinBox::down-button {
-    width: 18px; border: none; background: transparent;
+QComboBox QAbstractItemView::item {
+    min-height: 28px;
+    padding: 0px 10px;
+    border-radius: 4px;
+    color: #1A1A1A;
 }
+QComboBox QAbstractItemView::item:hover { background: #F0F0F0; }
+QComboBox QAbstractItemView::item:selected { background: #EAEAEA; }
 
 QPushButton {
     background: #FFFFFF;
@@ -122,16 +130,18 @@ QPushButton#primary {
 QPushButton#primary:hover { background: #1975C5; border-color: #1975C5; }
 QPushButton#primary:pressed { background: #005AA7; }
 
+QSlider { min-height: 22px; }
 QSlider::groove:horizontal {
     height: 4px; background: #D9D9D9; border-radius: 2px;
 }
 QSlider::sub-page:horizontal { background: #0067C0; border-radius: 2px; }
 QSlider::add-page:horizontal { background: #D9D9D9; border-radius: 2px; }
 QSlider::handle:horizontal {
-    width: 14px; height: 14px; margin: -7px 0;
-    border-radius: 9px; background: #FFFFFF; border: 2px solid #0067C0;
+    width: 12px; height: 12px; margin: -4px 0;
+    border-radius: 6px; background: #0067C0; border: none;
 }
-QSlider::handle:horizontal:hover { background: #EAF2FA; }
+QSlider::handle:horizontal:hover { background: #1975C5; }
+QSlider::handle:horizontal:pressed { background: #005AA7; }
 
 QScrollArea { background: transparent; border: none; }
 QScrollBar:vertical {
@@ -144,6 +154,49 @@ QScrollBar::handle:vertical:hover { background: #A6A6A6; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
 """
+
+
+class WinComboBox(QComboBox):
+    """Win11 下拉框：自绘右侧小箭头，弹出列表是圆角白卡片 + 圆角悬停项。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.PointingHandCursor)
+        v = QListView(self)
+        v.setMouseTracking(True)
+        v.setSpacing(0)
+        v.setUniformItemSizes(False)
+        self.setView(v)
+        self._fix_popup()
+
+    def _fix_popup(self):
+        win = self.view().window()
+        win.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        win.setAttribute(Qt.WA_TranslucentBackground, True)
+        win.setAutoFillBackground(False)
+
+    def showPopup(self):
+        self._fix_popup()
+        super().showPopup()
+        try:
+            win = self.view().window()
+            win.setMask(QRegion(win.rect(), QRegion.RoundedRect, 8))
+        except Exception:
+            pass
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(QPen(QColor("#555555"), 1.4))
+        cx = self.width() - 14.0
+        cy = self.height() / 2.0
+        path = QPainterPath()
+        path.moveTo(cx - 4.0, cy - 2.0)
+        path.lineTo(cx, cy + 2.2)
+        path.lineTo(cx + 4.0, cy - 2.0)
+        p.drawPath(path)
+        p.end()
 
 
 class ToggleSwitch(QCheckBox):
@@ -259,7 +312,6 @@ class Settings(QWidget):
         self.cfg = load_config()
         self.lang = self.cfg.get("language") or i18n.detect_lang()
         self._tr = []                 # (控件, 文案 key)：切语言只换文字，不重建
-        self._sf = []                 # (微调框, 后缀 key)
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(120)
@@ -381,8 +433,7 @@ class Settings(QWidget):
         # --- 语言（放最上面，改完立刻换文字）
         gl = self._gb("grp_language")
         fl = self._form(gl)
-        self.cb_lang = QComboBox()
-        self.cb_lang.setCursor(Qt.PointingHandCursor)
+        self.cb_lang = WinComboBox()
         self.cb_lang.addItem("", "")
         for _code in i18n.SUPPORTED:
             self.cb_lang.addItem("", _code)
@@ -393,8 +444,7 @@ class Settings(QWidget):
         # --- 位置
         g1 = self._gb("grp_position")
         f1 = self._form(g1)
-        self.cb_screen = QComboBox()
-        self.cb_screen.setCursor(Qt.PointingHandCursor)
+        self.cb_screen = WinComboBox()
         self.cb_screen.currentIndexChanged.connect(self._screen_changed)
         f1.addRow(self._lb("lbl_screen"), self.cb_screen)
         self.lb_screen_info = QLabel()
@@ -403,17 +453,25 @@ class Settings(QWidget):
         f1.addRow("", self.lb_screen_info)
         self._fill_screens()
 
-        self.cb_pos = QComboBox()
-        self.cb_pos.setCursor(Qt.PointingHandCursor)
+        self.cb_pos = WinComboBox()
         for _pos in ("bottom-right", "bottom-left", "top-right", "top-left"):
             self.cb_pos.addItem("", _pos)
         self.cb_pos.currentIndexChanged.connect(self._changed)
         f1.addRow(self._lb("lbl_corner"), self.cb_pos)
 
-        self.sp_mx = self._spin(0, 400, "suffix_px_edge")
-        self.sp_my = self._spin(0, 400, "suffix_px_edge")
-        f1.addRow(self._lb("lbl_margin_x"), self.sp_mx)
-        f1.addRow(self._lb("lbl_margin_y"), self.sp_my)
+        self.sl_mx = self._slider(0, 400)
+        self.lb_mx = QLabel()
+        self.lb_mx.setObjectName("val")
+        self.sl_mx.valueChanged.connect(
+            lambda v: self._slide("margin_x", v, 1.0, self.lb_mx, "px"))
+        f1.addRow(self._lb("lbl_margin_x"), self._with_value(self.sl_mx, self.lb_mx))
+
+        self.sl_my = self._slider(0, 400)
+        self.lb_my = QLabel()
+        self.lb_my.setObjectName("val")
+        self.sl_my.valueChanged.connect(
+            lambda v: self._slide("margin_y", v, 1.0, self.lb_my, "px"))
+        f1.addRow(self._lb("lbl_margin_y"), self._with_value(self.sl_my, self.lb_my))
         v.addWidget(g1)
 
         # --- 大小与显示
@@ -428,13 +486,22 @@ class Settings(QWidget):
         f2.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         f2.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
         v2.addLayout(f2)
-        self.sp_tsize = self._spin(16, 90, "suffix_px")
-        self.sp_dsize = self._spin(8, 32, "suffix_px")
-        f2.addRow(self._lb("lbl_time_size"), self.sp_tsize)
-        f2.addRow(self._lb("lbl_date_size"), self.sp_dsize)
+        self.sl_tsize = self._slider(16, 90)
+        self.lb_tsize = QLabel()
+        self.lb_tsize.setObjectName("val")
+        self.sl_tsize.valueChanged.connect(
+            lambda v: self._slide("time_size", v, 1.0, self.lb_tsize, "px"))
+        f2.addRow(self._lb("lbl_time_size"), self._with_value(self.sl_tsize, self.lb_tsize))
 
-        self.cb_tw = QComboBox()
-        self.cb_dw = QComboBox()
+        self.sl_dsize = self._slider(8, 32)
+        self.lb_dsize = QLabel()
+        self.lb_dsize.setObjectName("val")
+        self.sl_dsize.valueChanged.connect(
+            lambda v: self._slide("date_size", v, 1.0, self.lb_dsize, "px"))
+        f2.addRow(self._lb("lbl_date_size"), self._with_value(self.sl_dsize, self.lb_dsize))
+
+        self.cb_tw = WinComboBox()
+        self.cb_dw = WinComboBox()
         for _w in ("thin", "light", "regular", "medium", "bold", "black"):
             self.cb_tw.addItem(i18n.t("weight_" + _w, self.lang), _w)
             self.cb_dw.addItem(i18n.t("weight_" + _w, self.lang), _w)
@@ -548,16 +615,6 @@ class Settings(QWidget):
         btns.addWidget(b_close)
         cl.addLayout(btns)
 
-    def _spin(self, lo, hi, key=None):
-        s = QSpinBox()
-        s.setRange(lo, hi)
-        s.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        if key:
-            self._sf.append((s, key))
-            s.setSuffix(i18n.t(key, self.lang))
-        s.valueChanged.connect(self._changed)
-        return s
-
     def _slider(self, lo, hi):
         s = QSlider(Qt.Horizontal)
         s.setRange(lo, hi)
@@ -572,7 +629,7 @@ class Settings(QWidget):
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(8)
         h.addWidget(slider, 1)
-        label.setFixedWidth(42)
+        label.setFixedWidth(56)
         label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         h.addWidget(label)
         return w
@@ -644,10 +701,14 @@ class Settings(QWidget):
         self._update_screen_info()
         idx = self.cb_pos.findData(c["position"])
         self.cb_pos.setCurrentIndex(max(0, idx))
-        self.sp_mx.setValue(int(c["margin_x"]))
-        self.sp_my.setValue(int(c["margin_y"]))
-        self.sp_tsize.setValue(int(c["time_size"]))
-        self.sp_dsize.setValue(int(c["date_size"]))
+        self.sl_mx.setValue(int(c["margin_x"]))
+        self.sl_my.setValue(int(c["margin_y"]))
+        self.sl_tsize.setValue(int(c["time_size"]))
+        self.sl_dsize.setValue(int(c["date_size"]))
+        self.lb_mx.setText("%dpx" % int(c["margin_x"]))
+        self.lb_my.setText("%dpx" % int(c["margin_y"]))
+        self.lb_tsize.setText("%dpx" % int(c["time_size"]))
+        self.lb_dsize.setText("%dpx" % int(c["date_size"]))
         self.cb_tw.setCurrentIndex(max(0, self.cb_tw.findData(c.get("time_weight", "bold"))))
         self.cb_dw.setCurrentIndex(max(0, self.cb_dw.findData(c.get("date_weight", "regular"))))
         self.ck_sec.setChecked(bool(c["show_seconds"]))
@@ -669,10 +730,10 @@ class Settings(QWidget):
         sd = self.cb_screen.currentData()
         c["screen"] = int(sd) if sd is not None else 0
         c["position"] = self.cb_pos.currentData()
-        c["margin_x"] = self.sp_mx.value()
-        c["margin_y"] = self.sp_my.value()
-        c["time_size"] = self.sp_tsize.value()
-        c["date_size"] = self.sp_dsize.value()
+        c["margin_x"] = int(self.sl_mx.value())
+        c["margin_y"] = int(self.sl_my.value())
+        c["time_size"] = int(self.sl_tsize.value())
+        c["date_size"] = int(self.sl_dsize.value())
         c["time_weight"] = self.cb_tw.currentData()
         c["date_weight"] = self.cb_dw.currentData()
         c["show_seconds"] = self.ck_sec.isChecked()
@@ -698,8 +759,6 @@ class Settings(QWidget):
                 if isinstance(w, ToggleSwitch):
                     w.updateGeometry()
                     w.update()
-        for w, key in self._sf:
-            w.setSuffix(i18n.t(key, self.lang))
         self._fill_screens()
         self._update_screen_info()
         for i in range(self.cb_lang.count()):
@@ -732,11 +791,15 @@ class Settings(QWidget):
         label.setText("%.1f" % value)
         self._save_timer.start()
 
-    def _slide(self, key, value, div, label):
+    def _slide(self, key, value, div, label, unit=""):
         if key == "opacity":
             label.setText("%d%%" % value)
+        elif unit:
+            label.setText("%d%s" % (value, unit))
         else:
             label.setText(str(value))
+        if key in ("margin_x", "margin_y", "time_size", "date_size"):
+            self.cfg[key] = int(value)
         self._save_timer.start()
 
     def _set(self, key, value):
@@ -787,6 +850,7 @@ def run():
         pass
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setStyleSheet(APP_QSS)
     f = QFont()
     try:
         f.setFamilies(_ui_font_families())

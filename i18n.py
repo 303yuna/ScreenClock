@@ -65,9 +65,9 @@ STRINGS = {
         "zh": "屏幕 %d", "ja": "ディスプレイ %d", "en": "Display %d",
     },
     "screen_info": {
-        "zh": "%s · 自动缩放 %s×",
-        "ja": "%s · 自動縮放 %s×",
-        "en": "%s · auto scale ×%s",
+        "zh": "%s · 缩放 %s×",
+        "ja": "%s · %s× 拡縮",
+        "en": "%s · scale %s×",
     },
     "grp_position": {
         "zh": "位置", "ja": "位置", "en": "Position",

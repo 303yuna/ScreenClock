@@ -209,3 +209,92 @@ def grab_stats(x, y, w, h, step=3):
         if srcdc is not None:
             gdi32.DeleteDC(srcdc)
         user32.ReleaseDC(hdesk, hdc)
+
+
+def _pack_stats(samples, min_n=20):
+    """采样点列表 [(L*, Y, V)] → 统计字典；点太少返回 None。"""
+    n = len(samples)
+    if n < min_n:
+        return None
+    mean_l = sum(p[0] for p in samples) / n
+    mean_v = sum(p[2] for p in samples) / n / 255.0 * 100.0
+    samples.sort()
+    i10 = int((n - 1) * 0.1)
+    i90 = int((n - 1) * 0.9)
+    i03 = int((n - 1) * 0.03)
+    i97 = int((n - 1) * 0.97)
+    return {
+        "light": lightness_score(mean_l, mean_v),
+        "dark": sum(1 for p in samples if p[0] < 35.0) / n,
+        "bright": sum(1 for p in samples if p[0] > 70.0) / n,
+        "spread": samples[i90][0] - samples[i10][0],
+        "y_lo": samples[i03][1],   # 暗端像素的线性亮度（3 分位，避开描边抗锯齿）
+        "y_hi": samples[i97][1],   # 亮端像素的线性亮度
+        "n": n,
+    }
+
+
+def grab_band_stats(x, y, w, h, mask, split_y, step=2):
+    """抓窗口整块（连自己画的字一起），按 mask 剔掉字形/描边占的像素，
+    再把剩下真正的背景像素分上下两段统计（时间带 / 日期带）。
+
+    mask: 长度 w*h 的字节序列，非 0 = 这个像素被字占了，跳过。
+    split_y: 相对窗口顶部的分界线，行号 < split_y 算上段，其余算下段。
+    返回 (上段统计, 下段统计)，样本不足的段为 None。
+    """
+    hdesk = user32.GetDesktopWindow()
+    hdc = user32.GetWindowDC(hdesk)
+    if not hdc:
+        return None, None
+    srcdc = memdc = bmp = old = None
+    try:
+        srcdc = gdi32.CreateCompatibleDC(hdc)
+        memdc = gdi32.CreateCompatibleDC(hdc)
+        bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
+        if not (srcdc and memdc and bmp):
+            return None, None
+        old = gdi32.SelectObject(memdc, bmp)
+        if not gdi32.BitBlt(memdc, 0, 0, w, h, hdc, x, y, SRCCOPY):
+            return None, None
+
+        bi = BITMAPINFO()
+        bi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        bi.bmiHeader.biWidth = w
+        bi.bmiHeader.biHeight = h          # 正数 = bottom-up
+        bi.bmiHeader.biPlanes = 1
+        bi.bmiHeader.biBitCount = 32
+        bi.bmiHeader.biCompression = 0
+
+        stride = ((w * 32 + 31) // 32) * 4
+        size = stride * h
+        buf = (ctypes.c_ubyte * size)()
+        got = gdi32.GetDIBits(memdc, bmp, 0, h, buf,
+                              ctypes.byref(bi), DIB_RGB_COLORS)
+        if got <= 0:
+            return None, None
+
+        top, bot = [], []
+        lut = _SRGB_TO_LINEAR
+        for row in range(h):
+            yy = h - 1 - row          # DIB 是倒的，换回从上往下
+            base = row * stride
+            band = top if yy < split_y else bot
+            mb = yy * w
+            for xx in range(0, w, step):
+                if mask is not None and mask[mb + xx]:
+                    continue
+                i = base + xx * 4
+                b, g, r = buf[i], buf[i + 1], buf[i + 2]
+                yv = 0.2126 * lut[r] + 0.7152 * lut[g] + 0.0722 * lut[b]
+                band.append((linear_to_L(yv), yv, max(r, g, b)))
+        return _pack_stats(top), _pack_stats(bot)
+    finally:
+        if old is not None and memdc:
+            gdi32.SelectObject(memdc, old)
+        if bmp is not None:
+            gdi32.DeleteObject(bmp)
+        if memdc is not None:
+            gdi32.DeleteDC(memdc)
+        if srcdc is not None:
+            gdi32.DeleteDC(srcdc)
+        user32.ReleaseDC(hdesk, hdc)

@@ -144,9 +144,12 @@ def run():
             self.cfg = conf
             self.last_sec = None
             self._last_geo = None
-            self._bg_luma = None
-            self._theme = "dark" if not conf.get("auto_contrast") else None
-            self._protect = False      # 复杂背景：自动加粗描边护字
+            self._band_luma = {"time": None, "date": None}
+            base = "dark" if not conf.get("auto_contrast") else None
+            self._theme_time = base
+            self._theme_date = base
+            self._protect_time = False   # 时间压到复杂背景：自动加粗描边护字
+            self._protect_date = False
 
             self.setWindowFlags(
                 Qt.FramelessWindowHint
@@ -248,9 +251,12 @@ def run():
                 op = max(0.2, min(1.0, float(new["opacity"])))
                 if abs(op - self.windowOpacity()) > 0.01:
                     self.setWindowOpacity(op)
-                self._bg_luma = None
-                self._theme = None if new.get("auto_contrast") else "dark"
-                self._protect = False
+                self._band_luma = {"time": None, "date": None}
+                base = "dark" if not new.get("auto_contrast") else None
+                self._theme_time = base
+                self._theme_date = base
+                self._protect_time = False
+                self._protect_date = False
                 # 暂时隐藏：勾上就藏起来，进程和守护都不受影响
                 if new.get("hidden"):
                     self.hide()
@@ -358,107 +364,157 @@ def run():
 
         # ---------------------------------------------------------- 背景感知
         def _grab_stats(self, x, y, w, h):
-            """抓窗口外面一小块做统计。纯 ctypes GDI 实现，零外部依赖。"""
+            """抓窗口外面一小块做统计（外围兜底用）。"""
             try:
                 return win32gui.grab_stats(x, y, w, h)
             except Exception:
                 return None
 
-        def _zones(self):
-            """对焦区域：围着窗口外围布 8 个区，全部避开窗口本身，免得拍到自己。"""
+        def _glyph_mask(self):
+            """画一张和窗口等大的遮罩：字形 + 描边滚过的地方记 1，其余 0。
+            采样时把这些像素剔掉，剩下的才是文字背后真正露出来的背景。"""
+            from PySide6.QtGui import QImage, QPainterPath
+            w, h = self.width(), self.height()
+            img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+            img.fill(0)
+            p = QPainter(img)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            p.setPen(QPen(QColor(255, 255, 255), 10.0))   # 连描边带抗锯齿一起盖住
+            p.setBrush(QColor(255, 255, 255))
+            now = datetime.datetime.now()
+            tm, dt = self._texts(now)
+            pad_y = int(self.cfg["pad_y"])
+            fm = QFontMetrics(self.f_time)
+            x = self._line_x(fm.horizontalAdvance(tm))
+            y = pad_y + (self.h_time - fm.height()) / 2.0 + fm.ascent()
+            path = QPainterPath()
+            path.addText(x, y, self.f_time, tm)
+            p.drawPath(path)
+            if self.cfg["show_date"]:
+                fm2 = QFontMetrics(self.f_date)
+                x2 = self._line_x(fm2.horizontalAdvance(dt))
+                top2 = pad_y + self.h_time + self.gap
+                y2 = top2 + (self.h_date - fm2.height()) / 2.0 + fm2.ascent()
+                path2 = QPainterPath()
+                path2.addText(x2, y2, self.f_date, dt)
+                p.drawPath(path2)
+            p.end()
+            raw = bytes(img.constBits())
+            mask = bytearray(w * h)
+            for i in range(w * h):
+                j = i * 4
+                if raw[j] or raw[j + 1] or raw[j + 2]:
+                    mask[i] = 1
+            return mask
+
+        def _decide_band(self, key, st):
+            """一行字单独判色：背景均匀就按综合分 50/55/61 滞后；
+            忽明忽暗就按深浅两端的最差对比度选深字/白字，并自动开描边保护。"""
+            luma = st["light"]
+            dirty = st["dark"] >= 0.04 and st["bright"] >= 0.15
+            cur = getattr(self, "_theme_" + key)
+            if dirty:
+                # 深底是黑图案、亮底是浅色：谁压在对方的极端上更跳就用谁——
+                # 白字在暗元素上的对比度 vs 深字在亮底上的对比度
+                y_dark = _hex_luminance(self.cfg.get("fg_light", "#171B22"))
+                y_white = _hex_luminance(self.cfg.get("fg", "#FFFFFF"))
+                face_white = _contrast_ratio(y_white, st["y_lo"])
+                face_dark = _contrast_ratio(y_dark, st["y_hi"])
+                want = "dark" if face_white >= face_dark else "light"
+                if cur and want != cur:
+                    a, b = ((face_white, face_dark) if want == "dark"
+                            else (face_dark, face_white))
+                    if a < b * 1.15:
+                        want = cur
+                protect = True
+            else:
+                protect = False
+                prev = self._band_luma.get(key)
+                if prev is not None and abs(luma - prev) < 7:
+                    want = cur or "dark"
+                else:
+                    if cur == "light":
+                        want = "dark" if luma < 50 else "light"
+                    elif cur == "dark":
+                        want = "light" if luma > 61 else "dark"
+                    else:
+                        want = "light" if luma >= 55 else "dark"
+            self._band_luma[key] = luma
+            changed = False
+            if getattr(self, "_theme_" + key) != want:
+                setattr(self, "_theme_" + key, want)
+                changed = True
+            if getattr(self, "_protect_" + key) != protect:
+                setattr(self, "_protect_" + key, protect)
+                changed = True
+            if changed:
+                self.update()
+
+        def _ring_fallback(self, key):
+            """字把区域遮得太满、样本不够时兜底：外围 8 区合成一份统计。"""
             x, y = self.x(), self.y()
             w, h = self.width(), self.height()
             hw, hh = w // 2, h // 2
-            return [
-                (x + 4, y - 12, hw - 6, 8),
-                (x + hw, y - 12, hw - 4, 8),
-                (x + 4, y + h + 4, hw - 6, 8),
-                (x + hw, y + h + 4, hw - 4, 8),
-                (x - 12, y + 4, 8, hh - 6),
-                (x - 12, y + hh, 8, hh - 4),
-                (x + w + 4, y + 4, 8, hh - 6),
-                (x + w + 4, y + hh, 8, hh - 4),
+            zones = [
+                (x + 4, y - 12, hw - 6, 8), (x + hw, y - 12, hw - 4, 8),
+                (x + 4, y + h + 4, hw - 6, 8), (x + hw, y + h + 4, hw - 4, 8),
+                (x - 12, y + 4, 8, hh - 6), (x - 12, y + hh, 8, hh - 4),
+                (x + w + 4, y + 4, 8, hh - 6), (x + w + 4, y + hh, 8, hh - 4),
             ]
+            screen = QGuiApplication.primaryScreen()
+            if screen is None:
+                return
+            geo = screen.geometry()
+            stats = []
+            for zx, zy, zw, zh in zones:
+                zx = max(geo.left(), zx)
+                zy = max(geo.top(), zy)
+                zw = min(geo.right() + 1, zx + zw) - zx
+                zh = min(geo.bottom() + 1, zy + zh) - zy
+                if zw < 3 or zh < 3:
+                    continue
+                st = self._grab_stats(zx, zy, zw, zh)
+                if st:
+                    stats.append(st)
+            if not stats:
+                return
+            n = sum(s["n"] for s in stats)
+            merged = {
+                "light": sum(s["light"] * s["n"] for s in stats) / n,
+                "dark": sum(s["dark"] * s["n"] for s in stats) / n,
+                "bright": sum(s["bright"] * s["n"] for s in stats) / n,
+                "spread": max(s["spread"] for s in stats),
+                "y_lo": min(s["y_lo"] for s in stats),
+                "y_hi": max(s["y_hi"] for s in stats),
+                "n": n,
+            }
+            self._decide_band(key, merged)
 
         def _sample_background(self):
-            """自动判定：外围 8 区各取统计，自己决定怎么判，不用人管。
+            """自动判定，全自动选深字/白字，不用人管。
 
-            各区一边倒偏亮或偏暗 → 按加权综合分分黑白；
-            各区明暗分歧、或某区自己忽明忽暗（spread 大）→ 判为复杂背景，
-            照样按综合分选色，但打开 _protect 自动加粗描边把字抠出来。
+            直接抓窗口整块（连自己画的字一起），按字形遮罩把文字和描边
+            占的像素剔掉，剩下的才是字背后真正露出来的背景；上下两行各
+            算各的，时间压在黑图案上就自己变白，日期在白底上照旧深色。
             """
             if not self.cfg.get("auto_contrast"):
-                self._protect = False
+                self._protect_time = self._protect_date = False
                 return
             try:
-                screen = QGuiApplication.primaryScreen()
-                if screen is None:
-                    return
-                geo = screen.geometry()
-                stats = []
-                for zx, zy, zw, zh in self._zones():
-                    zx = max(geo.left(), zx)
-                    zy = max(geo.top(), zy)
-                    zw = min(geo.right() + 1, zx + zw) - zx
-                    zh = min(geo.bottom() + 1, zy + zh) - zy
-                    if zw < 3 or zh < 3:
-                        continue
-                    st = self._grab_stats(zx, zy, zw, zh)
-                    if st:
-                        stats.append(st)
-                if not stats:
-                    return
-                total_n = sum(s["n"] for s in stats)
-                luma = sum(s["light"] * s["n"] for s in stats) / total_n
-                light_n = sum(s["n"] for s in stats if s["light"] >= 55)
-                mixed = light_n > total_n * 0.12 and total_n - light_n > total_n * 0.12
-                busy = max(s["spread"] for s in stats) >= 55
-                protect = mixed or busy
-                if protect != self._protect:
-                    self._protect = protect
-                    self.update()
-                if protect:
-                    # 复杂背景：深字、白字分别和每个区的暗端/亮端算对比度，
-                    # 谁在最差的那一块上还能看清就用谁——不是只看平均亮度。
-                    y_dark = _hex_luminance(self.cfg.get("fg_light", "#171B22"))
-                    y_white = _hex_luminance(self.cfg.get("fg", "#FFFFFF"))
-                    worst_dark = worst_white = 99.0
-                    for s in stats:
-                        pts = [s["y_hi"]]
-                        if s["dark"] >= 0.15:
-                            pts.append(s["y_lo"])
-                        for yv in pts:
-                            worst_dark = min(worst_dark, _contrast_ratio(y_dark, yv))
-                            worst_white = min(worst_white, _contrast_ratio(y_white, yv))
-                    want = "light" if worst_dark >= worst_white else "dark"
-                    # 两种都勉强时保持现状，避免来回闪
-                    if self._theme and want != self._theme:
-                        a, b = ((worst_dark, worst_white) if want == "light"
-                                else (worst_white, worst_dark))
-                        if a < b * 1.15:
-                            want = self._theme
-                    self._bg_luma = luma
-                    if self._theme != want:
-                        self._theme = want
-                        self.update()
-                    return
-                # 两层滞后：小波动直接忽略，跨过明确门槛才换配色，避免来回闪
-                # 阈值按感知亮度尺度定，再叠明度 V 的修正后取值 50/55/61、滞后 7
-                if self._bg_luma is not None and abs(luma - self._bg_luma) < 7:
-                    self._bg_luma = luma
-                    return
-                self._bg_luma = luma
-                if self._theme == "light":
-                    if luma < 50:
-                        self._theme = "dark"
-                        self.update()
-                elif self._theme == "dark":
-                    if luma > 61:
-                        self._theme = "light"
-                        self.update()
+                x, y = self.x(), self.y()
+                w, h = self.width(), self.height()
+                mask = self._glyph_mask()
+                split_y = int(self.cfg["pad_y"]) + self.h_time + self.gap + 2
+                top, bot = win32gui.grab_band_stats(x, y, w, h, mask, split_y)
+                if top is not None:
+                    self._decide_band("time", top)
                 else:
-                    self._theme = "light" if luma >= 55 else "dark"
-                    self.update()
+                    self._ring_fallback("time")
+                if self.cfg["show_date"]:
+                    if bot is not None:
+                        self._decide_band("date", bot)
+                    else:
+                        self._ring_fallback("date")
             except Exception as e:
                 log("背景采样失败: %r" % (e,))
 
@@ -469,7 +525,7 @@ def run():
                 return float(self.width() - pad - text_w)
             return float(pad)
 
-        def _draw(self, p, top, height, text, font, color):
+        def _draw(self, p, top, height, text, font, color, theme, protect):
             """底板越淡，文字就越需要轮廓撑着——描边比投影更抗背景干扰。"""
             from PySide6.QtGui import QPainterPath
             fm = QFontMetrics(font)
@@ -484,7 +540,7 @@ def run():
             ow = float(self.cfg.get("outline_width", 0) or 0)
             if self.cfg["style"] == "watermark" and ow <= 0:
                 ow = 1.8
-            if getattr(self, "_protect", False):
+            if protect:
                 # 背景花：描边加强一档，保证字跨在深浅两种底上都分得开
                 sa = max(sa, 200)
                 ow = max(ow, 2.4)
@@ -492,7 +548,7 @@ def run():
             if sa > 0 and ow > 0:
                 # 由外到内三层描边，越靠外越淡，形成一圈渐隐的暗边。
                 # 深底用黑边托白字，浅底用白边托深字。
-                if self._theme == "light":
+                if theme == "light":
                     oc = QColor(255, 255, 255, max(1, int(sa * 0.55)))
                     oc2 = QColor(255, 255, 255, max(1, int(sa * 0.30)))
                     oc3 = QColor(255, 255, 255, max(1, int(sa * 0.14)))
@@ -537,16 +593,17 @@ def run():
                                       radius, radius)
 
                 top = pad_y
-                if self._theme == "light":
-                    fg_c, sub_c = self.cfg["fg_light"], self.cfg["sub_fg_light"]
-                else:
-                    fg_c, sub_c = self.cfg["fg"], self.cfg["sub_fg"]
+                tt = self._theme_time or "dark"
+                td = self._theme_date or tt
+                fg_c = self.cfg["fg_light"] if tt == "light" else self.cfg["fg"]
+                sub_c = self.cfg["sub_fg_light"] if td == "light" else self.cfg["sub_fg"]
 
-                self._draw(p, top, self.h_time, tm, self.f_time, fg_c)
+                self._draw(p, top, self.h_time, tm, self.f_time, fg_c,
+                           tt, self._protect_time)
 
                 if self.cfg["show_date"]:
                     self._draw(p, top + self.h_time + self.gap, self.h_date,
-                               dt, self.f_date, sub_c)
+                               dt, self.f_date, sub_c, td, self._protect_date)
 
                 p.end()
             except Exception as e:

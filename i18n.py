@@ -282,9 +282,9 @@ STRINGS = {
         "en": "Files installed, but launch failed: %s\nThe desktop shortcut still works as an ordinary always-on-top version. See clock.log for details.",
     },
     "msg_installed": {
-        "zh": "装好了。屏幕右下角应该出现了时钟。",
-        "ja": "インストール完了です。画面右下に時計が表示されるはずです。",
-        "en": "Installed. The clock should appear in the lower-right corner.",
+        "zh": "装好了。屏幕角落应该出现了时钟。",
+        "ja": "インストール完了です。画面の隅に時計が表示されるはずです。",
+        "en": "Installed. The clock should appear in a corner of the screen.",
     },
     "err_install_fail": {"zh": "安装失败：%s", "ja": "インストール失敗：%s", "en": "Installation failed: %s"},
     "err_sign_component": {"zh": "调用签名组件失败: %r", "ja": "署名コンポーネントの呼び出しに失敗: %r", "en": "Failed to call signing component: %r"},

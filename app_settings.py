@@ -1,5 +1,9 @@
 """
-ScreenClock 设置面板
+ScreenClock 设置面板（Win11 Fluent 风格）
+
+窗口大小固定不可拖动缩放；按屏幕 DPI 渲染（2K / 4K 下自动跟随系统缩放），
+打开时落在鼠标所在那块屏幕的中央，多屏也不会跑到别的显示器上。
+
 拖动即时生效，直接改写 config.json，时钟会自己重新加载。
 """
 
@@ -7,16 +11,187 @@ import os
 import sys
 import json
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt, QTimer, QRectF, QSize
+from PySide6.QtGui import QColor, QPainter, QFont, QFontDatabase, QGuiApplication, QCursor
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QGroupBox,
     QComboBox, QSpinBox, QSlider, QCheckBox, QPushButton, QLabel,
-    QColorDialog, QScrollArea, QFrame, QGridLayout
+    QColorDialog, QScrollArea, QFrame, QGridLayout, QSizePolicy,
+    QGraphicsDropShadowEffect
 )
 
 from app_config import CONFIG_PATH, DEFAULT_CONFIG, load_config, save_config
 import i18n
+
+
+# Win11 浅色 Fluent 风格样式表
+APP_QSS = """
+QWidget#root { background: transparent; color: #1A1A1A; }
+QFrame#shell {
+    background: #F3F3F3;
+    border: 1px solid #DEDEDE;
+    border-radius: 10px;
+}
+QWidget#titlebar { background: transparent; }
+QWidget#content { background: transparent; }
+QLabel#caption { color: #1A1A1A; font-size: 13px; font-weight: 600; }
+QPushButton#caption_close {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 0px;
+    min-height: 0px;
+    min-width: 0px;
+    color: #1A1A1A;
+    font-size: 14px;
+}
+QPushButton#caption_close:hover { background: #C42B1C; color: #FFFFFF; }
+QPushButton#caption_close:pressed { background: #A3261A; color: #FFFFFF; }
+QLabel { color: #1A1A1A; background: transparent; }
+QLabel#title { font-size: 22px; font-weight: 600; }
+QLabel#subtitle { color: #5D5D5D; font-size: 12px; }
+QLabel#hint { color: #6E6E6E; font-size: 11px; }
+QLabel#colhead { color: #6E6E6E; font-size: 11px; }
+QLabel#val { color: #4D4D4D; font-size: 12px; }
+
+QGroupBox {
+    background: #FFFFFF;
+    border: 1px solid #E5E5E5;
+    border-radius: 8px;
+    margin-top: 24px;
+    padding: 0px;
+    font-size: 13px;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 4px;
+    top: 3px;
+    padding: 0 2px;
+    color: #1A1A1A;
+    font-weight: 600;
+    font-size: 13px;
+}
+
+QComboBox, QSpinBox {
+    min-width: 130px;
+    background: #FFFFFF;
+    color: #1A1A1A;
+    border: 1px solid #D3D3D3;
+    border-bottom-color: #B6B6B6;
+    border-radius: 5px;
+    padding: 3px 9px;
+    min-height: 22px;
+}
+QComboBox:hover, QSpinBox:hover { background: #FAFAFA; border-color: #C4C4C4; }
+QComboBox:focus, QSpinBox:focus { border: 1px solid #0067C0; border-bottom: 2px solid #0067C0; }
+QComboBox::drop-down { border: none; width: 24px; }
+QComboBox QAbstractItemView {
+    background: #FFFFFF;
+    color: #1A1A1A;
+    border: 1px solid #E0E0E0;
+    outline: 0;
+    padding: 4px;
+    selection-background-color: #E8F1FB;
+    selection-color: #1A1A1A;
+}
+QSpinBox::up-button, QSpinBox::down-button {
+    width: 18px; border: none; background: transparent;
+}
+
+QPushButton {
+    background: #FFFFFF;
+    color: #1A1A1A;
+    border: 1px solid #D3D3D3;
+    border-bottom-color: #B6B6B6;
+    border-radius: 6px;
+    padding: 6px 20px;
+    min-height: 20px;
+    font-size: 13px;
+}
+QPushButton:hover { background: #F7F7F7; border-color: #C4C4C4; }
+QPushButton:pressed { background: #EFEFEF; }
+QPushButton#primary {
+    background: #0067C0;
+    color: #FFFFFF;
+    border: 1px solid #0067C0;
+    border-bottom-color: #005AA7;
+    font-weight: 600;
+}
+QPushButton#primary:hover { background: #1975C5; border-color: #1975C5; }
+QPushButton#primary:pressed { background: #005AA7; }
+
+QSlider::groove:horizontal {
+    height: 4px; background: #D9D9D9; border-radius: 2px;
+}
+QSlider::sub-page:horizontal { background: #0067C0; border-radius: 2px; }
+QSlider::add-page:horizontal { background: #D9D9D9; border-radius: 2px; }
+QSlider::handle:horizontal {
+    width: 14px; height: 14px; margin: -7px 0;
+    border-radius: 9px; background: #FFFFFF; border: 2px solid #0067C0;
+}
+QSlider::handle:horizontal:hover { background: #EAF2FA; }
+
+QScrollArea { background: transparent; border: none; }
+QScrollBar:vertical {
+    background: transparent; width: 10px; margin: 2px 0 2px 0;
+}
+QScrollBar::handle:vertical {
+    background: #C2C2C2; border-radius: 4px; min-height: 28px; margin: 0 2px;
+}
+QScrollBar::handle:vertical:hover { background: #A6A6A6; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+"""
+
+
+class ToggleSwitch(QCheckBox):
+    """Win11 风格开关：胶囊轨道加圆点，整行可点。"""
+
+    W, H = 40, 22
+
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+    def sizeHint(self):
+        fm = self.fontMetrics()
+        return QSize(self.W + 10 + fm.horizontalAdvance(self.text()),
+                     max(self.H + 4, fm.height() + 2))
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        w, h = float(self.W), float(self.H)
+        y = (self.height() - h) / 2.0
+        on = self.isChecked()
+        if not self.isEnabled():
+            track = QColor("#D2D2D2")
+        elif on:
+            track = QColor("#0067C0")
+        else:
+            track = QColor("#C6C6C6")
+        p.setPen(Qt.NoPen)
+        p.setBrush(track)
+        p.drawRoundedRect(QRectF(0, y, w, h), h / 2.0, h / 2.0)
+        d = h - 6.0
+        kx = (w - d - 3.0) if on else 3.0
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawEllipse(QRectF(kx, y + 3.0, d, d))
+        fm = self.fontMetrics()
+        ty = (self.height() + fm.ascent() - fm.descent()) / 2.0
+        p.setPen(QColor("#1A1A1A") if self.isEnabled() else QColor("#9A9A9A"))
+        p.drawText(int(w + 10), int(ty), self.text())
+        if self.hasFocus():
+            p.setPen(QColor("#0067C0"))
+            p.setBrush(Qt.NoBrush)
+            tw = fm.horizontalAdvance(self.text())
+            p.drawRoundedRect(QRectF(-2, y - 2, w + 12 + tw + 2, h + 4), 8, 8)
+        p.end()
 
 
 class ColorButton(QPushButton):
@@ -25,7 +200,7 @@ class ColorButton(QPushButton):
         self._color = color
         self._lang = lang
         self._on_change = on_change
-        self.setFixedSize(72, 26)
+        self.setFixedSize(88, 28)
         self.setCursor(Qt.PointingHandCursor)
         self.clicked.connect(self._pick)
         self._repaint()
@@ -33,10 +208,13 @@ class ColorButton(QPushButton):
     def _repaint(self):
         c = QColor(self._color)
         lum = (c.red() * 299 + c.green() * 587 + c.blue() * 114) // 1000
-        fg = "#111" if lum > 150 else "#eee"
+        fg = "#111111" if lum > 150 else "#F5F5F5"
         self.setStyleSheet(
-            "QPushButton{background:%s;color:%s;border:1px solid #9AA0A8;"
-            "border-radius:4px;font-size:11px;}" % (self._color, fg))
+            "QPushButton{background:%s;color:%s;border:1px solid #D0D0D0;"
+            "border-bottom:2px solid #B6B6B6;border-radius:6px;font-size:11px;"
+            "font-weight:600;padding:1px 4px;min-height:0px;}"
+            "QPushButton:hover{border-color:#9E9E9E;}"
+            "QPushButton:pressed{background:%s;}" % (self._color, fg, self._color))
         self.setText(self._color.upper())
 
     def _pick(self):
@@ -46,6 +224,32 @@ class ColorButton(QPushButton):
             self._color = c.name()
             self._repaint()
             self._on_change(self._color)
+
+
+class TitleBar(QWidget):
+    """无边框窗口的自绘标题栏：按住拖动，右侧 Win11 风格关闭按钮。"""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self._win = win
+        self._drag = None
+        self.setObjectName("titlebar")
+        self.setFixedHeight(40)
+        self.setCursor(Qt.ArrowCursor)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._drag = e.globalPosition().toPoint() - self._win.frameGeometry().topLeft()
+            e.accept()
+
+    def mouseMoveEvent(self, e):
+        if self._drag is not None and (e.buttons() & Qt.LeftButton):
+            self._win.move(e.globalPosition().toPoint() - self._drag)
+            e.accept()
+
+    def mouseReleaseEvent(self, e):
+        self._drag = None
+        e.accept()
 
 
 class Settings(QWidget):
@@ -60,15 +264,33 @@ class Settings(QWidget):
         self._save_timer.setInterval(120)
         self._save_timer.timeout.connect(self._write)
 
+        self.setObjectName("root")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setStyleSheet(APP_QSS)
         self.setWindowTitle(i18n.t("settings_title", self.lang))
-        self.setMinimumWidth(440)
-        self.resize(478, 770)
+        # 无边框 + 自绘标题栏，和面板成一体；大小锁死不能拖拽缩放
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+        self.setFixedSize(480, 708)
         self._build_ui()
         self._load_into_ui()
+        self._retranslate()
+
+    def center_on_cursor_screen(self):
+        """落在鼠标当前那块屏幕中央（2K/4K 多屏也不会跑偏）。"""
+        scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        if scr is None:
+            return
+        geo = scr.availableGeometry()
+        x = geo.x() + max(0, (geo.width() - self.width()) // 2)
+        y = geo.y() + max(0, (geo.height() - self.height()) // 2)
+        self.move(int(x), int(y))
 
     # ------------------------------------------------------------ 界面
-    def _lb(self, key):
+    def _lb(self, key, obj=None):
         w = QLabel(i18n.t(key, self.lang))
+        if obj:
+            w.setObjectName(obj)
         self._tr.append((w, key))
         return w
 
@@ -78,7 +300,7 @@ class Settings(QWidget):
         return w
 
     def _ck(self, key):
-        w = QCheckBox(i18n.t(key, self.lang))
+        w = ToggleSwitch(i18n.t(key, self.lang))
         self._tr.append((w, key))
         return w
 
@@ -87,29 +309,79 @@ class Settings(QWidget):
         self._tr.append((w, key))
         return w
 
-    def _build_ui(self):
-        T = lambda k: i18n.t(k, self.lang)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(14, 14, 14, 12)
-        outer.setSpacing(10)
+    def _form(self, box):
+        f = QFormLayout(box)
+        f.setContentsMargins(14, 12, 14, 10)
+        f.setHorizontalSpacing(14)
+        f.setVerticalSpacing(8)
+        f.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        f.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        return f
 
-        tip = self._lb("settings_tip")
-        tip.setStyleSheet("color:#5A6068; font-size:12px;")
-        outer.addWidget(tip)
+    def _build_ui(self):
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(0)
+
+        shell = QFrame()
+        shell.setObjectName("shell")
+        shadow = QGraphicsDropShadowEffect(shell)
+        shadow.setBlurRadius(24)
+        shadow.setOffset(0, 4)
+        shadow.setColor(QColor(0, 0, 0, 60))
+        shell.setGraphicsEffect(shadow)
+        outer.addWidget(shell)
+
+        sl = QVBoxLayout(shell)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(0)
+
+        # --- 自绘标题栏（和面板同底色，不再有系统白条和默认图标）
+        self.titlebar = TitleBar(self)
+        tb = QHBoxLayout(self.titlebar)
+        tb.setContentsMargins(18, 0, 8, 0)
+        tb.setSpacing(6)
+        self.lb_title = self._lb("settings_title", "caption")
+        tb.addWidget(self.lb_title)
+        tb.addStretch(1)
+        self.btn_close = QPushButton("✕")
+        self.btn_close.setObjectName("caption_close")
+        self.btn_close.setFixedSize(36, 30)
+        self.btn_close.setCursor(Qt.PointingHandCursor)
+        self.btn_close.setFlat(True)
+        self.btn_close.setFocusPolicy(Qt.NoFocus)
+        self.btn_close.clicked.connect(self.close)
+        tb.addWidget(self.btn_close)
+        sl.addWidget(self.titlebar)
+
+        content = QWidget()
+        content.setObjectName("content")
+        cl = QVBoxLayout(content)
+        cl.setContentsMargins(18, 0, 18, 14)
+        cl.setSpacing(10)
+        sl.addWidget(content, 1)
+
+        sub = self._lb("settings_tip", "subtitle")
+        sub.setWordWrap(True)
+        cl.addWidget(sub)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
         body = QWidget()
+        body.setStyleSheet("background: transparent;")
         v = QVBoxLayout(body)
-        v.setContentsMargins(0, 0, 6, 0)
-        v.setSpacing(12)
+        v.setContentsMargins(0, 0, 4, 0)
+        v.setSpacing(6)
 
         # --- 语言（放最上面，改完立刻换文字）
         gl = self._gb("grp_language")
-        fl = QFormLayout(gl)
-        fl.setLabelAlignment(Qt.AlignRight)
+        fl = self._form(gl)
         self.cb_lang = QComboBox()
+        self.cb_lang.setCursor(Qt.PointingHandCursor)
         self.cb_lang.addItem("", "")
         for _code in i18n.SUPPORTED:
             self.cb_lang.addItem("", _code)
@@ -119,9 +391,9 @@ class Settings(QWidget):
 
         # --- 位置
         g1 = self._gb("grp_position")
-        f1 = QFormLayout(g1)
-        f1.setLabelAlignment(Qt.AlignRight)
+        f1 = self._form(g1)
         self.cb_pos = QComboBox()
+        self.cb_pos.setCursor(Qt.PointingHandCursor)
         for _pos in ("bottom-right", "bottom-left", "top-right", "top-left"):
             self.cb_pos.addItem("", _pos)
         self.cb_pos.currentIndexChanged.connect(self._changed)
@@ -135,8 +407,16 @@ class Settings(QWidget):
 
         # --- 大小与显示
         g2 = self._gb("grp_size")
-        f2 = QFormLayout(g2)
-        f2.setLabelAlignment(Qt.AlignRight)
+        v2 = QVBoxLayout(g2)
+        v2.setContentsMargins(14, 12, 14, 10)
+        v2.setSpacing(8)
+        f2 = QFormLayout()
+        f2.setContentsMargins(0, 0, 0, 0)
+        f2.setHorizontalSpacing(14)
+        f2.setVerticalSpacing(8)
+        f2.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        f2.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        v2.addLayout(f2)
         self.sp_tsize = self._spin(16, 90, "suffix_px")
         self.sp_dsize = self._spin(8, 32, "suffix_px")
         f2.addRow(self._lb("lbl_time_size"), self.sp_tsize)
@@ -147,6 +427,8 @@ class Settings(QWidget):
         for _w in ("thin", "light", "regular", "medium", "bold", "black"):
             self.cb_tw.addItem(i18n.t("weight_" + _w, self.lang), _w)
             self.cb_dw.addItem(i18n.t("weight_" + _w, self.lang), _w)
+        for cb in (self.cb_tw, self.cb_dw):
+            cb.setCursor(Qt.PointingHandCursor)
         self.cb_tw.currentIndexChanged.connect(self._changed)
         self.cb_dw.currentIndexChanged.connect(self._changed)
         f2.addRow(self._lb("lbl_time_weight"), self.cb_tw)
@@ -156,24 +438,26 @@ class Settings(QWidget):
         self.ck_date = self._ck("chk_date")
         self.ck_12 = self._ck("chk_12h")
         self.ck_hidden = self._ck("chk_hidden")
-        row = QHBoxLayout()
-        row.addWidget(self.ck_sec)
-        row.addWidget(self.ck_date)
-        row.addWidget(self.ck_12)
-        row.addStretch(1)
-        f2.addRow("", row)
-        f2.addRow("", self.ck_hidden)
         for w in (self.ck_sec, self.ck_date, self.ck_12, self.ck_hidden):
+            v2.addWidget(w)
             w.stateChanged.connect(self._changed)
         v.addWidget(g2)
 
         # --- 配色
         g3 = self._gb("grp_color")
-        f3 = QFormLayout(g3)
-        f3.setLabelAlignment(Qt.AlignRight)
+        v3 = QVBoxLayout(g3)
+        v3.setContentsMargins(14, 12, 14, 10)
+        v3.setSpacing(8)
         self.ck_auto = self._ck("chk_auto_contrast")
         self.ck_auto.stateChanged.connect(self._changed)
-        f3.addRow("", self.ck_auto)
+        v3.addWidget(self.ck_auto)
+        f3 = QFormLayout()
+        f3.setContentsMargins(0, 0, 0, 0)
+        f3.setHorizontalSpacing(14)
+        f3.setVerticalSpacing(8)
+        f3.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        f3.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        v3.addLayout(f3)
 
         self.c_fg = ColorButton(self.cfg["fg"], lambda c: self._set("fg", c), self.lang)
         self.c_sub = ColorButton(self.cfg["sub_fg"], lambda c: self._set("sub_fg", c), self.lang)
@@ -181,12 +465,11 @@ class Settings(QWidget):
         self.c_subl = ColorButton(self.cfg["sub_fg_light"], lambda c: self._set("sub_fg_light", c), self.lang)
 
         grid = QGridLayout()
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(6)
-        head1 = self._lb("head_time")
-        head2 = self._lb("head_date")
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+        head1 = self._lb("head_time", "colhead")
+        head2 = self._lb("head_date", "colhead")
         for lb in (head1, head2):
-            lb.setStyleSheet("color:#7A8189;font-size:11px;")
             lb.setAlignment(Qt.AlignCenter)
         grid.addWidget(head1, 0, 1)
         grid.addWidget(head2, 0, 2)
@@ -203,54 +486,61 @@ class Settings(QWidget):
 
         # --- 透明度
         g4 = self._gb("grp_opacity")
-        f4 = QFormLayout(g4)
-        f4.setLabelAlignment(Qt.AlignRight)
+        f4 = self._form(g4)
         self.sl_op = self._slider(20, 100)
         self.lb_op = QLabel()
+        self.lb_op.setObjectName("val")
         self.sl_op.valueChanged.connect(lambda v: self._slide("opacity", v, 100.0, self.lb_op))
         f4.addRow(self._lb("lbl_opacity"), self._with_value(self.sl_op, self.lb_op))
 
         self.sl_bg = self._slider(0, 255)
         self.lb_bg = QLabel()
+        self.lb_bg.setObjectName("val")
         self.sl_bg.valueChanged.connect(lambda v: self._slide("bg_alpha", v, 1.0, self.lb_bg))
         f4.addRow(self._lb("lbl_bg_alpha"), self._with_value(self.sl_bg, self.lb_bg))
 
         self.sl_sh = self._slider(0, 255)
         self.lb_sh = QLabel()
+        self.lb_sh.setObjectName("val")
         self.sl_sh.valueChanged.connect(lambda v: self._slide("shadow_alpha", v, 1.0, self.lb_sh))
         f4.addRow(self._lb("lbl_shadow"), self._with_value(self.sl_sh, self.lb_sh))
 
         self.sl_ow = self._slider(20, 300)
         self.lb_ow = QLabel()
+        self.lb_ow.setObjectName("val")
         self.sl_ow.valueChanged.connect(
             lambda v: self._slide_float("outline_width", v / 100.0, self.lb_ow))
         f4.addRow(self._lb("lbl_outline_w"), self._with_value(self.sl_ow, self.lb_ow))
 
-        hint = self._lb("opacity_hint")
+        hint = self._lb("opacity_hint", "hint")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color:#7A8189; font-size:11px;")
         f4.addRow("", hint)
         v.addWidget(g4)
 
         v.addStretch(1)
         scroll.setWidget(body)
-        outer.addWidget(scroll, 1)
+        cl.addWidget(scroll, 1)
 
         # --- 底部按钮
         btns = QHBoxLayout()
+        btns.setSpacing(10)
         b_reset = self._pb("btn_reset")
+        b_reset.setCursor(Qt.PointingHandCursor)
         b_reset.clicked.connect(self._reset)
         b_close = self._pb("btn_close")
+        b_close.setObjectName("primary")
+        b_close.setCursor(Qt.PointingHandCursor)
         b_close.clicked.connect(self.close)
         b_close.setDefault(True)
         btns.addWidget(b_reset)
         btns.addStretch(1)
         btns.addWidget(b_close)
-        outer.addLayout(btns)
+        cl.addLayout(btns)
 
     def _spin(self, lo, hi, key=None):
         s = QSpinBox()
         s.setRange(lo, hi)
+        s.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         if key:
             self._sf.append((s, key))
             s.setSuffix(i18n.t(key, self.lang))
@@ -261,15 +551,17 @@ class Settings(QWidget):
         s = QSlider(Qt.Horizontal)
         s.setRange(lo, hi)
         s.setSingleStep(1)
+        s.setCursor(Qt.PointingHandCursor)
         return s
 
     def _with_value(self, slider, label):
         w = QWidget()
+        w.setStyleSheet("background: transparent;")
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(8)
         h.addWidget(slider, 1)
-        label.setFixedWidth(38)
+        label.setFixedWidth(42)
         label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         h.addWidget(label)
         return w
@@ -330,6 +622,9 @@ class Settings(QWidget):
                 w.setTitle(text)
             else:
                 w.setText(text)
+                if isinstance(w, ToggleSwitch):
+                    w.updateGeometry()
+                    w.update()
         for w, key in self._sf:
             w.setSuffix(i18n.t(key, self.lang))
         for i in range(self.cb_lang.count()):
@@ -392,9 +687,36 @@ class Settings(QWidget):
         self._write()
 
 
+def _ui_font_families():
+    """Win11 优先 Segoe UI Variable，其次 Segoe UI，西文缺字走微软雅黑/游ゴシック。"""
+    try:
+        avail = set(QFontDatabase.families())
+    except Exception:
+        avail = set()
+    fams = [fam for fam in ("Segoe UI Variable Text", "Segoe UI",
+                            "Microsoft YaHei UI", "Yu Gothic UI",
+                            "Microsoft YaHei") if fam in avail]
+    return fams or ["Segoe UI"]
+
+
 def run():
+    # 2K / 4K 屏幕：跟随系统每屏 DPI 缩放，不做 125%/150% 的整数取整，
+    # 避免高分屏下图标、圆角、文字发虚或整块偏大偏小。
+    try:
+        QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    except Exception:
+        pass
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    f = QFont()
+    try:
+        f.setFamilies(_ui_font_families())
+    except Exception:
+        f = QFont(_ui_font_families()[0])
+    f.setPixelSize(13)
+    app.setFont(f)
     w = Settings()
+    w.center_on_cursor_screen()
     w.show()
     sys.exit(app.exec())

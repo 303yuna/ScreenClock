@@ -176,7 +176,7 @@ STRINGS = {
         "zh": "语言", "ja": "言語", "en": "Language",
     },
     "lbl_language": {
-        "zh": "language", "ja": "language", "en": "language",
+        "zh": "界面语言", "ja": "表示言語", "en": "Language",
     },
     "lang_zh": {
         "zh": "简体中文", "ja": "简体中文", "en": "简体中文",

@@ -607,12 +607,12 @@ def run():
             except Exception:
                 self._collide = False
 
-        def _update_line(self, key, text, font, top, height, pts):
-            """整行一起判：整行一个颜色、一个描边档位，不逐字拆。
+        def _line_points(self, text, font, top, height, pts):
+            """只取这一行字实际落笔范围（字宽 × 字高）里的背景点。
 
-            只看这一行字实际落笔的范围（字宽 × 字高），不再拿整个窗口矩形
-            去采样——窗口左右还留着 pad_x 的透明边，压到桌面亮缝上会把
-            整行判反。字形遮罩已经剔掉自己画的字，剩下的空隙就是字底真背景。
+            窗口左右还留着 pad_x 的透明边，压到桌面亮缝上会把整行判反，
+            所以不拿整个窗口矩形去采样。字形遮罩已经剔掉自己画的字，
+            剩下的空隙就是字底真背景。
             """
             fm = QFontMetrics(font)
             tw = fm.horizontalAdvance(text)
@@ -620,27 +620,33 @@ def run():
             x1 = x0 + tw
             y0 = top + (height - fm.height()) / 2.0
             y1 = y0 + fm.height()
-            row_pts = [p for p in pts
-                       if x0 - 2.0 <= p[0] <= x1 + 2.0
-                       and y0 - 2.0 <= p[1] <= y1 + 2.0]
-            s = self._stats_of(row_pts)
+            return [p for p in pts
+                    if x0 - 2.0 <= p[0] <= x1 + 2.0
+                    and y0 - 2.0 <= p[1] <= y1 + 2.0]
+
+        def _judge_once(self, pts):
+            """时间和日期合成一行判：要变白一起变白，要变深一起变深。"""
+            s = self._stats_of(pts)
             if s is None:
                 return
             # 动态场景：连续几帧变化大就锁色，免得在视频/动画上狂闪
-            prev = self._line_last.get(key)
+            prev = self._line_last.get("time")
             if prev is not None:
                 diff = (abs(s["light"] - prev["light"])
                         + 0.6 * abs(s["tex"] - prev["tex"]))
                 if diff > 12.0:
-                    self._line_dyn[key] = min(5, self._line_dyn[key] + 1)
+                    self._line_dyn["time"] = min(5, self._line_dyn["time"] + 1)
                 else:
-                    self._line_dyn[key] = max(0, self._line_dyn[key] - 1)
-            self._line_last[key] = s
-            locked = self._line_dyn[key] >= 3
-            old = self._line_cells.get(key)
+                    self._line_dyn["time"] = max(0, self._line_dyn["time"] - 1)
+            self._line_last["time"] = s
+            locked = self._line_dyn["time"] >= 3
+            old = self._line_cells.get("time")
             if isinstance(old, list):
                 old = old[0] if old else None
-            self._line_cells[key] = self._judge_cell(s, old, locked, self._collide)
+            st = self._judge_cell(s, old, locked, self._collide)
+            st["ch"] = "all"
+            self._line_cells["time"] = st
+            self._line_cells["date"] = st
 
         def _text_box(self, tm, dt):
             """时间+日期两行字形实际覆盖的紧凑包围盒（窗口内坐标）。"""
@@ -693,12 +699,13 @@ def run():
                     return
                 pts = [(p[0] + sx, p[1] + sy) + p[2:] for p in pts]
                 pad_y = self._pad_y
-                self._update_line("time", tm, self.f_time, pad_y,
-                                  self.h_time, pts)
+                all_pts = self._line_points(tm, self.f_time, pad_y,
+                                            self.h_time, pts)
                 if self.cfg["show_date"]:
-                    self._update_line("date", dt, self.f_date,
-                                      pad_y + self.h_time + self.gap,
-                                      self.h_date, pts)
+                    all_pts += self._line_points(
+                        dt, self.f_date, pad_y + self.h_time + self.gap,
+                        self.h_date, pts)
+                self._judge_once(all_pts)
             except Exception as e:
                 log("背景采样失败: %r" % (e,))
 

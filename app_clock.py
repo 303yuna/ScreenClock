@@ -676,20 +676,16 @@ def run():
             self._paint_glyphs(p, [(path, color, theme, level)])
 
         def _outline_params(self, level):
+            """轮廓粗细与浓度只听用户滑块；自动判定只负责选黑白字色。
+
+            以前这里会按 level 硬抬到 1.2/2.05/2.7，面板上填 1.0 也照样被
+            顶到 2.7 甚至叠到 4px，等于滑块没用了。现在 level 不再参与。
+            """
             sc = self._scale
-            sa = int(self.cfg["shadow_alpha"])
+            sa = int(self.cfg.get("shadow_alpha", 0) or 0)
             ow = float(self.cfg.get("outline_width", 0) or 0) * sc
             if self.cfg["style"] == "watermark" and ow <= 0:
                 ow = 1.8 * sc
-            if level >= 1:
-                ow = max(ow, 1.2 * sc)
-                sa = max(sa, 150)
-            if level >= 2:
-                ow = max(ow, 2.05 * sc)
-                sa = max(sa, 180)
-            if level >= 3:
-                ow = max(ow, 2.7 * sc)
-                sa = max(sa, 200)
             return sa, ow
 
         def _paint_glyphs(self, p, glyphs):
@@ -715,11 +711,9 @@ def run():
                     oc2 = QColor(0, 0, 0, max(1, int(sa * 0.42)))
                     oc3 = QColor(0, 0, 0, max(1, int(sa * 0.20)))
                 p.setBrush(Qt.NoBrush)
-                for pen, mult in ((oc3, 3.0), (oc2, 2.0), (oc, 1.1)):
+                # 三层由外到内收窄，整体宽度都乘用户设的 ow，不再额外叠粗
+                for pen, mult in ((oc3, 2.0), (oc2, 1.4), (oc, 1.0)):
                     p.setPen(QPen(pen, ow * mult))
-                    p.drawPath(path)
-                if level >= 3:
-                    p.setPen(QPen(oc, ow * 1.6))
                     p.drawPath(path)
             p.setPen(Qt.NoPen)
             for path, color, _theme, _level in glyphs:

@@ -242,23 +242,32 @@ def run():
                 log("配置重载失败: %r" % (e,))
 
         def _build_fonts(self):
-            fam = pick_font(["Bahnschrift", "DIN Alternate", "Segoe UI Variable Display",
-                             "Segoe UI", "Microsoft YaHei UI"])
+            wmap = {
+                "thin": QFont.Thin, "light": QFont.Light, "regular": QFont.Normal,
+                "medium": QFont.Medium, "bold": QFont.Bold, "black": QFont.Black,
+            }
+            # 优先鸿蒙开源字体（六档字重齐全），没装就退回系统自带
+            fam = pick_font(["HarmonyOS Sans", "Bahnschrift", "DIN Alternate",
+                             "Segoe UI Variable Display", "Segoe UI",
+                             "Microsoft YaHei UI"])
             self.f_time = QFont(fam, 1)
             self.f_time.setPixelSize(int(self.cfg["time_size"]))
-            self.f_time.setWeight(QFont.DemiBold)
+            self.f_time.setWeight(wmap.get(self.cfg.get("time_weight"), QFont.Bold))
             self.f_time.setStyleStrategy(QFont.PreferAntialias)
 
             lang = self.cfg.get("language") or i18n.detect_lang()
             if lang == "ja":
-                fam2 = pick_font(["Yu Gothic UI", "Meiryo", "Microsoft YaHei UI"])
+                fam2 = pick_font(["HarmonyOS Sans SC", "Yu Gothic UI", "Meiryo",
+                                  "Microsoft YaHei UI"])
             elif lang == "en":
-                fam2 = pick_font(["Segoe UI", "Bahnschrift", "Microsoft YaHei UI"])
+                fam2 = pick_font(["HarmonyOS Sans", "Segoe UI", "Bahnschrift",
+                                  "Microsoft YaHei UI"])
             else:
-                fam2 = pick_font(["Microsoft YaHei UI", "Segoe UI", "Bahnschrift"])
+                fam2 = pick_font(["HarmonyOS Sans SC", "Microsoft YaHei UI",
+                                  "Segoe UI", "Bahnschrift"])
             self.f_date = QFont(fam2, 1)
             self.f_date.setPixelSize(int(self.cfg["date_size"]))
-            self.f_date.setWeight(QFont.Normal)
+            self.f_date.setWeight(wmap.get(self.cfg.get("date_weight"), QFont.Normal))
 
         def _edge_right(self):
             """时钟靠屏幕哪边，文字就朝哪边对齐。靠右返回 True。"""

@@ -142,6 +142,16 @@ class Settings(QWidget):
         f2.addRow(self._lb("lbl_time_size"), self.sp_tsize)
         f2.addRow(self._lb("lbl_date_size"), self.sp_dsize)
 
+        self.cb_tw = QComboBox()
+        self.cb_dw = QComboBox()
+        for _w in ("thin", "light", "regular", "medium", "bold", "black"):
+            self.cb_tw.addItem(i18n.t("weight_" + _w, self.lang), _w)
+            self.cb_dw.addItem(i18n.t("weight_" + _w, self.lang), _w)
+        self.cb_tw.currentIndexChanged.connect(self._changed)
+        self.cb_dw.currentIndexChanged.connect(self._changed)
+        f2.addRow(self._lb("lbl_time_weight"), self.cb_tw)
+        f2.addRow(self._lb("lbl_date_weight"), self.cb_dw)
+
         self.ck_sec = self._ck("chk_seconds")
         self.ck_date = self._ck("chk_date")
         self.ck_12 = self._ck("chk_12h")
@@ -275,6 +285,8 @@ class Settings(QWidget):
         self.sp_my.setValue(int(c["margin_y"]))
         self.sp_tsize.setValue(int(c["time_size"]))
         self.sp_dsize.setValue(int(c["date_size"]))
+        self.cb_tw.setCurrentIndex(max(0, self.cb_tw.findData(c.get("time_weight", "bold"))))
+        self.cb_dw.setCurrentIndex(max(0, self.cb_dw.findData(c.get("date_weight", "regular"))))
         self.ck_sec.setChecked(bool(c["show_seconds"]))
         self.ck_date.setChecked(bool(c["show_date"]))
         self.ck_12.setChecked(bool(c["hour12"]))
@@ -296,6 +308,8 @@ class Settings(QWidget):
         c["margin_y"] = self.sp_my.value()
         c["time_size"] = self.sp_tsize.value()
         c["date_size"] = self.sp_dsize.value()
+        c["time_weight"] = self.cb_tw.currentData()
+        c["date_weight"] = self.cb_dw.currentData()
         c["show_seconds"] = self.ck_sec.isChecked()
         c["show_date"] = self.ck_date.isChecked()
         c["hour12"] = self.ck_12.isChecked()
@@ -325,6 +339,9 @@ class Settings(QWidget):
         for i in range(self.cb_pos.count()):
             data = self.cb_pos.itemData(i)
             self.cb_pos.setItemText(i, i18n.t("pos_" + data, self.lang))
+        for cb in (self.cb_tw, self.cb_dw):
+            for i in range(cb.count()):
+                cb.setItemText(i, i18n.t("weight_" + cb.itemData(i), self.lang))
         for c in (self.c_fg, self.c_sub, self.c_fgl, self.c_subl):
             c._lang = self.lang
 

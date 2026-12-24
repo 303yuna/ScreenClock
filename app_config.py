@@ -51,6 +51,8 @@ DEFAULT_CONFIG = {
     "opacity": 1.0,               # 整体不透明度 0.2 ~ 1.0
     "time_size": 32,              # 时间字号
     "date_size": 11,              # 日期字号
+    "time_weight": "bold",        # 时间字重：thin/light/regular/medium/bold/black
+    "date_weight": "regular",     # 日期字重：同上，对应鸿蒙字体的六档
     "show_seconds": True,
     "show_date": True,
     "hour12": False,

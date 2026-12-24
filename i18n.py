@@ -94,6 +94,18 @@ STRINGS = {
     "lbl_date_size": {
         "zh": "日期字号", "ja": "日付のサイズ", "en": "Date size",
     },
+    "lbl_time_weight": {
+        "zh": "时间字重", "ja": "時刻の太さ", "en": "Time weight",
+    },
+    "lbl_date_weight": {
+        "zh": "日期字重", "ja": "日付の太さ", "en": "Date weight",
+    },
+    "weight_thin": {"zh": "极细", "ja": "極細", "en": "Thin"},
+    "weight_light": {"zh": "细体", "ja": "ライト", "en": "Light"},
+    "weight_regular": {"zh": "常规", "ja": "標準", "en": "Regular"},
+    "weight_medium": {"zh": "中等", "ja": "ミディアム", "en": "Medium"},
+    "weight_bold": {"zh": "粗体", "ja": "ボールド", "en": "Bold"},
+    "weight_black": {"zh": "特粗", "ja": "ブラック", "en": "Black"},
     "suffix_px": {
         "zh": " px", "ja": " px", "en": " px",
     },
